@@ -964,7 +964,7 @@ details[id^='batch-'] {
 }
 @media (max-width: 399px) {
   .art::before {
-    inset-inline: 7% -7%;
+    inset-inline: 8% -8%;
   }
 }
 @media (min-width: 400px) and (max-width: 760px) {
@@ -978,7 +978,9 @@ details[id^='batch-'] {
   .art::before {
     inset: 9% -3% 0 3%;
     background-position: 66% center;
-    mask-image: linear-gradient(transparent, black 12%);
+    background-image:
+      linear-gradient(#020b1e, transparent 12%),
+      url('/lounge.webp');
   }
 }
 .document {
