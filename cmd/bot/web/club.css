@@ -940,6 +940,211 @@ input:focus-visible {
 .product form button {
   margin-top: auto;
 }
+.floor-top {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 44px;
+  margin: 18px 0;
+  color: var(--muted);
+  font-size: 15px;
+}
+.floor-top h1 {
+  margin: 0;
+  font-size: clamp(30px, 4vw, 46px);
+  color: var(--ink);
+}
+.floor-top a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  padding: 0 15px;
+  border-radius: 22px;
+  color: var(--ink);
+  background: var(--panel);
+  font-weight: 650;
+  text-decoration: none;
+}
+.floor-top .seat-link {
+  margin-left: auto;
+  background: var(--accent);
+  color: var(--bg);
+}
+.floor-back {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--bg);
+  padding: 8px 0;
+  margin: 4px 0 10px;
+}
+.floor-back h1 {
+  font-size: clamp(22px, 3vw, 32px);
+}
+.floor-back span {
+  margin-left: auto;
+}
+.desk-grid {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 14px;
+}
+.desk-tile {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: clamp(116px, 18vh, 156px);
+  background: var(--panel);
+  color: var(--muted);
+  border: 1px solid var(--line);
+  border-radius: 20px;
+  padding: 16px;
+  line-height: 1.15;
+  text-decoration: none;
+}
+.desk-tile:active {
+  filter: brightness(1.25);
+}
+@media (hover: hover) {
+  .desk-tile:hover {
+    border-color: currentColor;
+  }
+}
+.desk-number {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 4px;
+  color: var(--ink);
+  font-size: 34px;
+  font-weight: 750;
+  letter-spacing: -0.04em;
+  line-height: 1;
+}
+.desk-ps,
+.desk-request {
+  font-size: 12px;
+  letter-spacing: 0;
+  border: 1px solid #ffffff3d;
+  padding: 4px 6px;
+  border-radius: 7px;
+}
+.desk-request {
+  color: var(--bg);
+  background: var(--accent);
+}
+.desk-status {
+  font-size: 15px;
+  font-weight: 600;
+}
+.desk-occupied {
+  color: #d3ddff;
+  background: #2a3241;
+  border-color: #475671;
+}
+.desk-seating,
+.desk-reserved {
+  color: #d9c6ff;
+  background: #372b49;
+  border-color: #625079;
+}
+.desk-new,
+.desk-bookings.has-calls {
+  color: #ffaf98;
+  background: #562c21;
+  border-color: #ad573e;
+}
+.desk-accepted {
+  color: #ffdb82;
+  background: #473916;
+  border-color: #897135;
+}
+.desk-ready {
+  color: #341f0c;
+  background: #ffbb62;
+  border-color: #ffcb88;
+}
+.desk-ready .desk-number {
+  color: inherit;
+}
+.desk-ready .desk-ps {
+  border-color: #341f0c66;
+}
+.desk-served {
+  color: #b7f5a1;
+  background: #203f29;
+  border-color: #487650;
+}
+.desk-bookings {
+  background: transparent;
+  border-style: dashed;
+}
+.desk-bookings .desk-number {
+  font-size: 23px;
+}
+@media (max-width: 930px) {
+  .desk-grid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 10px;
+  }
+}
+@media (max-width: 600px) {
+  .floor-top {
+    gap: 8px;
+    margin: 8px 0 12px;
+    font-size: 13px;
+  }
+  .floor-top a {
+    padding: 0 12px;
+  }
+  .desk-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 8px;
+  }
+  .desk-tile {
+    border-radius: 15px;
+    padding: clamp(9px, 3vw, 14px);
+    min-height: clamp(74px, 12dvh, 104px);
+  }
+  .desk-number {
+    font-size: 28px;
+  }
+  .desk-ps,
+  .desk-request {
+    padding: 3px 4px;
+    font-size: 10px;
+  }
+  .desk-status {
+    font-size: clamp(12px, 3.36vw, 15px);
+    letter-spacing: -0.02em;
+  }
+  .desk-bookings .desk-number {
+    font-size: 19px;
+  }
+}
+@media (max-width: 350px) {
+  .desk-grid {
+    gap: 6px;
+  }
+  .desk-tile {
+    padding-inline: 6px;
+  }
+}
+@media (max-height: 560px) {
+  body:has(.desk-grid) header {
+    display: none;
+  }
+  .floor-top:not(.floor-back) {
+    margin: 4px 0 8px;
+  }
+  .desk-tile {
+    min-height: 66px;
+    padding-block: 8px;
+    gap: 4px;
+  }
+}
 .pending-new {
   background: #512e20;
   box-shadow: inset 4px 0 #fa896d;
@@ -949,8 +1154,8 @@ input:focus-visible {
   box-shadow: inset 4px 0 #ffd260;
 }
 .pending-ready {
-  background: #1b3c2b;
-  box-shadow: inset 4px 0 #97f7af;
+  background: #4a321d;
+  box-shadow: inset 4px 0 #ffbb62;
 }
 #receipts {
   margin-top: 16px;

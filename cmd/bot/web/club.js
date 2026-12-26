@@ -118,7 +118,8 @@ async function request(url, body, headers = {}, keepalive = false) {
   return response.json()
 }
 let loadNumber = 0,
-  deferredQueue = false
+  deferredQueue = false,
+  nextFloorChange = Infinity
 async function load(silent = false, month = S?.month) {
   const current = ++loadNumber
   const params = new URLSearchParams(filter)
@@ -126,7 +127,10 @@ async function load(silent = false, month = S?.month) {
   const s = await request('/api/state' + (params.size ? '?' + params : ''))
   if (current !== loadNumber) return
   const unchanged =
-    silent && !deferredQueue && JSON.stringify(s) === JSON.stringify(S)
+    silent &&
+    !deferredQueue &&
+    !(tab === 'floor' && Date.now() >= nextFloorChange) &&
+    JSON.stringify(s) === JSON.stringify(S)
   if (silent && connected && s.dj && s.me.id === S.me.id && tab === 'music') {
     if (unchanged) return
     if ($('details[open]') || $('form :focus')) {
@@ -182,6 +186,7 @@ function login(message = '') {
     'login',
   )
 }
+const floorRoute = /^floor-(\d+|bookings|seating)$/
 function normalizeRoute() {
   // Telegram puts launch parameters after #. Only a plain tab name belongs
   // to our router. Resolve the button once, then let normal hash navigation win.
@@ -189,7 +194,7 @@ function normalizeRoute() {
   const section =
     url.searchParams.get('view') || url.hash.slice(1).split(/[?&]/, 1)[0]
   url.searchParams.delete('view')
-  url.hash = /^[a-z]+$/.test(section) ? section : ''
+  url.hash = /^[a-z]+$/.test(section) || floorRoute.test(section) ? section : ''
   if (url.href !== location.href) history.replaceState(history.state, '', url.href)
 }
 async function init() {
@@ -247,8 +252,11 @@ function render() {
   if (S.staff) tabs.push('supply')
   if (S.manage) tabs.push('team')
   if (S.dj) tabs.push('music')
+  const section = location.hash.slice(1)
+  let floorPage = floorRoute.exec(section)?.[1]
+  const wasFloor = tab === 'floor'
   tab =
-    location.hash.slice(1) ||
+    (floorPage ? 'floor' : section) ||
     (path === '/music'
       ? 'music'
       : path === '/staff'
@@ -276,15 +284,23 @@ function render() {
     view.innerHTML = text('Нет доступа. Выберите доступный раздел.')
     return
   }
+  if (tab === 'floor' && !wasFloor) tg?.expand?.()
+  if (tab === 'floor' && scanOrder) {
+    // A Telegram order QR must open the right table before looking for its batch.
+    const order = S.orders.find((x) => x.batch === scanOrder)
+    if (order) floorPage = String(order.desk)
+    const url = new URL(location.href)
+    url.searchParams.delete('order')
+    url.hash = floorPage ? 'floor-' + floorPage : 'floor'
+    history.replaceState(history.state, '', url.href)
+  }
   view.innerHTML =
-    '<h1>' +
-    labels[tab] +
-    '</h1>' +
+    (tab === 'floor' ? '' : '<h1>' + labels[tab] + '</h1>') +
     {
       book,
       menu,
       profile,
-      floor,
+      floor: () => floor(floorPage),
       shifts,
       reports,
       supply,
@@ -523,9 +539,7 @@ function bill(v, staff = false) {
     accepted: ['Готово', 'ready'],
     ready: ['Подать', 'served'],
   }
-  const state = ['new', 'accepted', 'ready'].find((k) =>
-    orders.some((x) => x.state === k),
-  )
+  const state = pendingState(orders)
   const batches = [...new Set(orders.map((o) => o.batch).filter(Boolean))]
   const cards = batches
     .map((id) => {
@@ -554,7 +568,7 @@ function bill(v, staff = false) {
     })
     .join('')
   return card(
-    'Стол № ' + v.desk + ' · ' + esc(v.name),
+    (staff ? '' : 'Стол № ' + v.desk + ' · ') + esc(v.name),
     text('С ' + time(v.started) + ' · №' + v.id) +
       cards +
       list(
@@ -824,87 +838,194 @@ const workers = () =>
   S.people.filter((m) => ['staff', 'admin', 'owner'].includes(m.role))
 const rub = (label, key, val = '') =>
   field(label + ' · ₽', key, 'number', val, 'min="0" step="0.01" required')
-function floor() {
-  return stack(
-    grid(
-      card(
-        'Брони',
-        list(
-          S.bookings,
-          (x) =>
-            row(esc(x.name) + ' · ' + date(x.starts), tag('№' + x.desk)) +
-            text(x.guests + ' гостей') +
-            (x.confirmed
-              ? '<div class="controls">' +
-                button('Посадить', 'seat', { id: x.id }) +
-                (Date.parse(x.starts) <= Date.now()
-                  ? button('Не пришли', 'missed', { id: x.id }, 'muted warn')
-                  : '') +
-                '</div>'
-              : text(
-                  x.phone
-                    ? 'Перезвонить · <a href="tel:' +
-                        esc(x.phone) +
-                        '">' +
-                        esc(x.phone) +
-                        '</a>'
-                    : 'Ожидает подтверждения · телефон недоступен',
-                ) +
-                '<div class="controls">' +
-                button(
-                  'Подтвердить',
-                  'bookingDecision',
-                  { id: x.id, ps: true },
-                  '',
-                ) +
-                (x.retry_at
-                  ? text('Повторный звонок в ' + time(x.retry_at))
-                  : Date.parse(x.ends) > Date.now() + 900000
-                    ? button('Не дозвонился', 'retryBooking', { id: x.id })
-                    : '') +
-                button('Отклонить', 'bookingDecision', {
-                  id: x.id,
-                  ps: false,
-                }) +
-                '</div>'),
-        ),
-      ) +
-        (S.seating.length
-          ? card(
-              'Заявки на посадку',
-              list(
-                S.seating,
-                (x) =>
-                  row(esc(x.name), tag('Стол №' + x.desk)) +
-                  text(
-                    (x.shared ? 'Общий счёт' : 'Отдельный счёт') +
-                      ' · проверьте возраст',
-                  ) +
-                  '<div class="controls">' +
-                  button('Посадить · 18+', 'seatOK', { id: x.id }, '') +
-                  button('Отклонить', 'seatNo', { id: x.id }) +
-                  '</div>',
-              ),
-            )
-          : '') +
-        card(
-          'Гость без брони',
-          form(
-            'seat',
-            field('Номер гостя', 'uid', 'number') +
-              deskSelect() +
-              check('Возраст проверен').replace(
-                'checkbox',
-                'checkbox" required="required',
-              ),
-            'Открыть визит',
-          ),
-        ),
+function pendingState(orders) {
+  return ['new', 'ready', 'accepted'].find((state) =>
+    orders.some((x) => x.state === state),
+  )
+}
+function deskStatus(orders, occupied, seating, booking) {
+  const state = pendingState(orders)
+  if (state)
+    return [
+      state,
+      { new: 'Новый заказ', ready: 'К подаче', accepted: 'В работе' }[state],
+    ]
+  if (orders.some((x) => x.state === 'served')) return ['served', 'Всё подано']
+  if (occupied) return ['occupied', 'Без заказа']
+  if (seating) return ['seating', 'Посадка']
+  if (booking) return ['reserved', 'Бронь ' + time(booking.starts)]
+  return ['free', 'Свободен']
+}
+function deskTile(d, occupied, booking) {
+  const atDesk = (x) => x.desk === d.id
+  const seating = S.seating.filter(atDesk).length
+  const [state, label] = deskStatus(
+    S.orders.filter(atDesk),
+    occupied,
+    seating,
+    booking,
+  )
+  const badge =
+    seating && occupied
+      ? '<span class="desk-request">+' + seating + '</span>'
+      : d.ps
+        ? '<span class="desk-ps">PS</span>'
+        : ''
+  return (
+    '<a class="desk-tile desk-' +
+    state +
+    '" href="#floor-' +
+    d.id +
+    '" aria-label="Стол ' +
+    d.id +
+    (d.ps ? ' с PS' : '') +
+    ' · ' +
+    label +
+    (seating ? ' · Заявок на посадку ' + seating : '') +
+    '">' +
+    '<span class="desk-number">' +
+    d.id +
+    badge +
+    '</span>' +
+    '<span class="desk-status">' +
+    label +
+    '</span></a>'
+  )
+}
+function floorOverview() {
+  const occupied = new Set(S.visits.map((x) => x.desk))
+  const reserved = new Map()
+  const now = Date.now()
+  // A booking can start or end between polls even when the API data is unchanged.
+  nextFloorChange = Infinity
+  for (const booking of S.bookings) {
+    const start = Date.parse(booking.starts), end = Date.parse(booking.ends)
+    if (start > now) nextFloorChange = Math.min(nextFloorChange, start)
+    else if (end > now) {
+      reserved.set(booking.desk, booking)
+      nextFloorChange = Math.min(nextFloorChange, end)
+    }
+  }
+  const calls = S.bookings.filter((x) => !x.confirmed).length
+  const seat = S.seating.length
+    ? '<a href="#floor-seating" class="seat-link">Посадка · ' +
+      S.seating.length +
+      '</a>'
+    : ''
+  return (
+    '<div class="floor-top"><h1>Зал</h1><span>Занято ' +
+    occupied.size +
+    ' из ' +
+    S.desks.length +
+    '</span>' +
+    seat +
+    '</div>' +
+    '<div class="desk-grid">' +
+    S.desks.map((d) => deskTile(d, occupied.has(d.id), reserved.get(d.id))).join('') +
+    '<a class="desk-tile desk-bookings' +
+    (calls ? ' has-calls' : '') +
+    '" href="#floor-bookings">' +
+    '<span class="desk-number">Брони</span><span class="desk-status">' +
+    (calls ? 'Звонки · ' + calls : 'Всего · ' + S.bookings.length) +
+    '</span></a></div>'
+  )
+}
+function floor(page) {
+  if (!page) return floorOverview()
+  nextFloorChange = Infinity
+  const heading = (title, hint = '') =>
+    '<div class="floor-top floor-back"><a href="#floor">‹ Зал</a><h1>' +
+    title +
+    '</h1><span>' +
+    hint +
+    '</span></div>'
+  if (page === 'bookings')
+    return (
+      heading('Брони') +
+      card('Все столы', list(S.bookings, bookingRow, 'Броней нет'))
+    )
+  if (page === 'seating')
+    return (
+      heading('Посадка') +
+      card('Заявки на посадку', list(S.seating, seatingRow, 'Новых заявок нет'))
+    )
+
+  const desk = S.desks.find((d) => d.id === Number(page))
+  if (!desk) return heading('Стол недоступен')
+  const atDesk = (x) => x.desk === desk.id
+  const visits = S.visits.filter(atDesk)
+  const bookings = S.bookings.filter(atDesk)
+  const seating = S.seating.filter(atDesk)
+  const walkIn = form(
+    'seat',
+    field('Номер гостя', 'uid', 'number') +
+      '<label><input type="checkbox" name="ps" required> Возраст проверен</label>',
+    'Открыть визит',
+    { desk: desk.id },
+  )
+  return (
+    heading(
+      'Стол № ' + desk.id,
+      (desk.ps ? 'PS · ' : '') +
+        desk.seats +
+        (desk.seats === 2 ? ' места' : ' мест'),
     ) +
-      grid(
-        S.visits.map((v) => bill(v, true)).join('') ||
-          text('Сейчас открытых счетов нет.'),
-      ),
+    stack(
+      (seating.length
+        ? card('Заявки на посадку', list(seating, seatingRow))
+        : '') +
+        (visits.length ? grid(visits.map((v) => bill(v, true)).join('')) : '') +
+        (bookings.length ? card('Брони', list(bookings, bookingRow)) : '') +
+        (visits.length || seating.length || bookings.length
+          ? details('Гость без брони', walkIn)
+          : card('Гость без брони', walkIn)),
+    )
+  )
+}
+function bookingRow(x) {
+  return (
+    row(esc(x.name) + ' · ' + date(x.starts), tag('№' + x.desk)) +
+    text(x.guests + ' гостей') +
+    (x.confirmed
+      ? '<div class="controls">' +
+        button('Посадить', 'seat', { id: x.id }) +
+        (Date.parse(x.starts) <= Date.now()
+          ? button('Не пришли', 'missed', { id: x.id }, 'muted warn')
+          : '') +
+        '</div>'
+      : text(
+          x.phone
+            ? 'Перезвонить · <a href="tel:' +
+                esc(x.phone) +
+                '">' +
+                esc(x.phone) +
+                '</a>'
+            : 'Ожидает подтверждения · телефон недоступен',
+        ) +
+        '<div class="controls">' +
+        button('Подтвердить', 'bookingDecision', { id: x.id, ps: true }, '') +
+        (x.retry_at
+          ? text('Повторный звонок в ' + time(x.retry_at))
+          : Date.parse(x.ends) > Date.now() + 900000
+            ? button('Не дозвонился', 'retryBooking', { id: x.id })
+            : '') +
+        button('Отклонить', 'bookingDecision', {
+          id: x.id,
+          ps: false,
+        }) +
+        '</div>')
+  )
+}
+function seatingRow(x) {
+  return (
+    row(esc(x.name), tag('Стол №' + x.desk)) +
+    text(
+      (x.shared ? 'Общий счёт' : 'Отдельный счёт') + ' · проверьте возраст',
+    ) +
+    '<div class="controls">' +
+    button('Посадить · 18+', 'seatOK', { id: x.id }, '') +
+    button('Отклонить', 'seatNo', { id: x.id }) +
+    '</div>'
   )
 }
 let selectedDay
