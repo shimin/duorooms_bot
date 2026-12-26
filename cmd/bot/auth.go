@@ -21,15 +21,16 @@ func postgresURL(user, pass, addr, name string) string {
 }
 
 type User struct {
-	ID        int64  `json:"id"`
-	Name      string `json:"name"`
-	Role      string `json:"role"`
-	Tier      string `json:"tier"`
-	Marketing bool   `json:"marketing"`
-	Paused    bool   `json:"paused"`
-	finishing bool
-	Hookah    int `json:"hookah"`
-	Tea       int `json:"tea"`
+	ID         int64  `json:"id"`
+	Name       string `json:"name"`
+	Role       string `json:"role"`
+	Tier       string `json:"tier"`
+	Marketing  bool   `json:"marketing"`
+	Paused     bool   `json:"paused"`
+	OfferUntil string `json:"offerUntil,omitempty"`
+	finishing  bool
+	Hookah     int `json:"hookah"`
+	Tea        int `json:"tea"`
 }
 
 func (u User) manager() bool { return u.Role == "owner" || u.Role == "admin" }
@@ -52,14 +53,24 @@ func (u *User) prices() {
 }
 func user(row *sql.Row) (User, error) {
 	var u User
-	err := row.Scan(&u.ID, &u.Name, &u.Role, &u.Tier, &u.Marketing, &u.Hookah, &u.Tea, &u.Paused, &u.finishing)
+	var hookah, tea int
+	err := row.Scan(&u.ID, &u.Name, &u.Role, &u.Tier, &u.Marketing, &u.Hookah, &u.Tea, &u.Paused, &u.finishing, &hookah, &tea, &u.OfferUntil)
 	u.prices()
+	if u.OfferUntil != "" {
+		u.Hookah = min(u.Hookah, hookah)
+		u.Tea = min(u.Tea, tea)
+	}
 	return u, err
 }
 
 const memberSQL = `select m.id,m.name,m.role,m.tier,m.marketing,coalesce(m.hookah,-1),coalesce(m.tea,-1),m.paused,
- m.paused and exists(select from shifts where worker=m.id and starts<=now() and ends>now() and closed is null)
- from member m `
+ m.paused and exists(select from shifts where worker=m.id and starts<=now() and ends>now() and closed is null),
+ coalesce(o.h,0),coalesce(o.t,0),coalesce(o.last_day::text,'')
+ from member m left join lateral (
+ select hookah as h,tea as t,last_day from offers
+ where cancelled is null and ((m.tier='top' and vip is null) or (m.tier='vip' and vip=m.id))
+ and ((now() at time zone 'Europe/Moscow')-interval '12 hours')::date between first_day and last_day
+ limit 1) o on true `
 
 func digest(s string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(s))) }
 func mac(key []byte, s string) []byte {

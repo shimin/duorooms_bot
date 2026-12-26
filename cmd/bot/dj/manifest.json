@@ -1,0 +1,23 @@
+{
+  "manifest_version": 3,
+  "name": "2K · Пульт DJ",
+  "description": "Переключение звука выбранных вкладок Яндекс Музыки и Радио для 2K семьи.",
+  "version": "1.0.0",
+  "minimum_chrome_version": "110",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA6hsQnVcKJFCCJlwc951qCAh7Xm+VhrevUNZwPb6xttDkHdLH/P2+8u08KS43KS1/ha/bu9ymBYew+MFKyyrxWJ6MxW2LrOEMIZFymxlc9CN64EqFBnYhQinK9viBTmTP0nc+F4HTeHUQTO3+ftdy4VP/itMrfmX20qEKVotGCxu+s82N7NTvYLfCg7gbUJXmBRAlJwr4hMHjjz5o0OVjNfVCbFNboRAxAoHrQy1GDiOHYKYYoKq5Kd8BknJlMOP/yxDhbBti3NzfhCA8axDFYUmCOJWNZerhngW/KJCw3VY4FY5bIUkRjVSnVzC4cS35i2AMlQHPzpEMWS98cmxqaQIDAQAB",
+  "permissions": [
+    "activeTab",
+    "storage"
+  ],
+  "background": {
+    "service_worker": "mixer.js"
+  },
+  "action": {
+    "default_title": "2K · Подключить или отключить эту вкладку"
+  },
+  "externally_connectable": {
+    "matches": [
+      "https://2k.partyhard.su/*"
+    ]
+  }
+}

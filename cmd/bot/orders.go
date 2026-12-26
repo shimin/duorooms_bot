@@ -61,7 +61,7 @@ func (a *App) action(w http.ResponseWriter, r *http.Request, u User) {
 		http.Error(w, "Проверьте поля", 400)
 		return
 	}
-	if (b.Op == "play" || b.Op == "skip") && !a.controls(r, r.Header.Get("X-Device")) {
+	if (b.Op == "play" || b.Op == "skip" || b.Op == "mode") && !a.controls(r, r.Header.Get("X-Device")) {
 		http.Error(w, "Сначала включите пульт", 409)
 		return
 	}
@@ -120,7 +120,7 @@ func (a *App) perform(uid int64, b Action) error {
 		return e
 	}
 	// Let the evening cashier finish open bills after closing time.
-	if shift == 0 && (b.Op == "pay" || b.Op == "acceptBatch" || b.Op == "advance" || b.Op == "reject") {
+	if shift == 0 && (b.Op == "pay" || b.Op == "payPart" || b.Op == "acceptBatch" || b.Op == "advance" || b.Op == "reject") {
 		e = tx.QueryRow("select id,coalesce(worker,0) from shifts where slot=2 and ends<=now() and ends>now()-interval '6 hours' and closed is null order by ends desc limit 1").Scan(&shift, &worker)
 		if e != nil {
 			return denied
@@ -134,6 +134,10 @@ func (a *App) perform(uid int64, b Action) error {
 func (a *App) apply(tx *sql.Tx, u User, b Action, now time.Time, shift, worker int64) error {
 	onDuty := shift != 0 && (u.manager() || u.Role == "staff" && worker == u.ID)
 	switch b.Op {
+	case "handover", "acceptHandover", "cancelHandover":
+		return a.handover(tx, u, b, shift)
+	case "copyWeek":
+		return a.copyWeek(tx, u, b)
 	case "withdraw":
 		if u.Role != "guest" || b.UID != 0 || a.demo {
 			return denied
@@ -171,6 +175,15 @@ func (a *App) apply(tx *sql.Tx, u User, b Action, now time.Time, shift, worker i
 			}
 		}
 		return a.serviceTask(tx, worker, fmt.Sprintf("booking:%d", booking), fmt.Sprintf("Заявка на бронь · стол №%d · %s · гостей %d. Свяжитесь с гостем и подтвердите бронь в зале.", b.Desk, start.Format("02.01 15:04"), b.Seats), nil)
+	case "retryBooking", "missed":
+		if !u.manager() && !onDuty {
+			return denied
+		}
+		if b.Op == "missed" {
+			return exec(tx, `update bookings set status='missed' where id=$1 and status='booked' and confirmed is not null and starts<=now()`, b.ID)
+		}
+		return exec(tx, `update bookings set retry_at=now()+interval '15 minutes',attempts=attempts+1
+  where id=$1 and status='booked' and confirmed is null and retry_at is null and ends>now()+interval '15 minutes'`, b.ID)
 	case "bookingDecision":
 		if !u.manager() && !onDuty {
 			return denied
@@ -181,6 +194,9 @@ func (a *App) apply(tx *sql.Tx, u User, b Action, now time.Time, shift, worker i
 	case "announcements":
 		return exec(tx, "update member set announcements=$1 where id=$2", b.PS, u.ID)
 	case "subscribe":
+		if b.PS && !a.cfg.Club.Promotions {
+			return denied
+		}
 		return exec(tx, "update member set marketing=$1 where id=$2", b.PS, u.ID)
 	case "order", "cart":
 		return a.place(tx, u, b, now, shift, worker)
@@ -210,7 +226,7 @@ func (a *App) apply(tx *sql.Tx, u User, b Action, now time.Time, shift, worker i
 		if !onDuty {
 			return denied
 		}
-		return exec(tx, `update visits set desk=$2 where id=$1 and party is null and ended is null and exists(select from desks where id=$2 and active and seats>(select count(*) from visits where desk=$2 and ended is null)) and not exists(select from bookings where desk=$2 and status='booked' and starts<=now() and ends>now())`, b.ID, b.Desk)
+		return exec(tx, `update visits set desk=$2 where id=$1 and party is null and ended is null and not exists(select from instalments where bill=$1) and exists(select from desks where id=$2 and active and seats>(select count(*) from visits where desk=$2 and ended is null)) and not exists(select from bookings where desk=$2 and status='booked' and starts<=now() and ends>now())`, b.ID, b.Desk)
 	case "advance":
 		if !onDuty {
 			return denied
@@ -222,41 +238,12 @@ func (a *App) apply(tx *sql.Tx, u User, b Action, now time.Time, shift, worker i
 			return denied
 		}
 		return exec(tx, "update orders set state='cancelled',reason=$2 where id=$1 and state in ('new','accepted','ready')", b.ID, b.Text)
-	case "pay":
+	case "pay", "payPart":
 		if !onDuty {
 			return denied
 		}
-		if b.Qty == 0 {
-			b.Qty = 1
-		}
-		if b.Qty < 1 || b.Qty > 100 {
-			return denied
-		}
-		var count int
-		var total int64
-		if err := tx.QueryRow(`select count(*),coalesce(sum((select sum(total) from priced where visit=v.id)),0)
- from visits v where v.ended is null and (v.id=$1 or v.party=$1)
- and not exists(select from orders o join visits g on g.id=o.visit where (g.id=$1 or g.party=$1)
- and o.state not in ('served','cancelled'))`, b.ID).Scan(&count, &total); err != nil {
-			return err
-		}
-		if count == 0 {
-			return problem("Сначала подайте или отмените оставшиеся позиции")
-		}
-		if b.Amount != nil && int64(*b.Amount) != total {
-			return problem("Сумма изменилась. Проверьте счёт ещё раз")
-		}
-		if count > 1 && b.Amount == nil {
-			return denied
-		}
-		if e := exec(tx, `update visits v set ended=now(),paid_shift=$2,payment=$3,cashier=$4,parts=$5,
- paid=(select coalesce(sum(total),0) from priced where visit=v.id)
- where (v.id=$1 or v.party=$1) and ended is null and (v.party is null or v.party=$1)`, b.ID, shift, b.Value, u.ID, b.Qty); e != nil {
-			return e
-		}
-		_, e := tx.Exec("update bookings set status='finished' where id in(select booking from visits where id=$1 or party=$1)", b.ID)
-		return e
-	case "link", "track", "like", "play", "skip", "raise", "mode", "dismiss":
+		return settle(tx, u, b, shift)
+	case "link", "attach", "track", "like", "play", "skip", "raise", "mode", "dismiss", "fulfilled":
 		return a.music(tx, u, b, shift)
 	}
 	return a.team(tx, u, b, now)

@@ -324,6 +324,11 @@ func (a *App) schedule(now time.Time) error {
           select from shifts s join member m on m.id=s.worker where s.id=split_part(j.key,':',2)::bigint and s.revision=split_part(j.key,':',3)::bigint
           and s.worker=j.recipient and starts>now() and s.confirmed_at is null and m.registered is not null and not m.paused)`,
 		"delete from oauth_requests where expires<now()",
+		`update handovers h set cancelled=now() where accepted is null and cancelled is null
+    and not exists(select from shifts s join member m on m.id=h.incoming
+    where s.id=h.shift_id and s.closed is null and s.ends>now() and not m.paused and m.registered is not null and m.role in ('staff','admin','owner'))`,
+		`update jobs j set state='cancelled' where j.state='pending' and j.key like 'handover:%'
+    and not exists(select from handovers h where 'handover:'||h.id=j.key and h.cancelled is null and h.accepted is null)`,
 		`delete from calendar_posts p where not exists(select from published_posts v where v.photo_key=p.photo_key)
            and not exists(select from jobs j where j.fingerprint=p.fingerprint and j.state in ('sending','pending'))`,
 		`delete from shift_photos p where not exists(select from shifts s where s.photo=p.ref)
@@ -331,12 +336,28 @@ func (a *App) schedule(now time.Time) error {
           and not exists(select from jobs j where j.state in ('sending','pending') and j.body->>'photo'=p.ref)`,
 		"update jobs set state='review',body='{}' where state='sending' and claimed<now()-interval '5 minutes'",
 		"update bookings set status='missed' where status='booked' and ends<=now()",
+
 		`insert into jobs(key,recipient,body) select 'remind:'||b.id,uid,jsonb_build_object('text','Ждём вас в «Двух комнатах» в '||to_char(starts at time zone 'Europe/Moscow','HH24:MI')||'. Стол №'||desk) from bookings b where status='booked' and confirmed is not null and starts between now() and now()+interval '1 hour' and exists(select from member where id=b.uid and registered is not null) on conflict do nothing`,
 		`update jobs set state='cancelled' where state='pending' and key like 'promo:%' and not exists(select from member where id=recipient and marketing)`,
 	} {
 		if _, e = tx.Exec(q); e != nil {
 			return e
 		}
+	}
+	if _, e = tx.Exec(`with due as (
+    update bookings set retry_at=null where status='booked' and confirmed is null and retry_at<=now()
+    returning id,desk,attempts
+   ), duty as (
+    select worker from shifts where starts<=now() and ends>now() and closed is null
+   )
+   insert into jobs(key,recipient,body)
+   select 'booking:'||b.id||':retry:'||b.attempts||':'||m.id,m.id,
+   jsonb_build_object('text','Повторный звонок · стол №'||b.desk||'. Проверьте заявку в разделе «Зал».',
+   'reply_markup',jsonb_build_object('inline_keyboard',jsonb_build_array(jsonb_build_array(
+   jsonb_build_object('text','Открыть зал','web_app',jsonb_build_object('url',$1::text||'/staff'))))))
+   from due b cross join member m where m.registered is not null and (m.id in (select worker from duty)
+   or (m.role in ('owner','admin') and not exists(select from duty d join member w on w.id=d.worker where w.registered is not null))) on conflict do nothing`, a.cfg.Club.URL); e != nil {
+		return e
 	}
 	if e = a.posts(tx); e != nil {
 		return e

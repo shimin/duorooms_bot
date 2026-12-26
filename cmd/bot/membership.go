@@ -15,6 +15,7 @@ func withdrawMembership(tx *sql.Tx, id int64) (string, error) {
    where id=$1 and (registered is not null or consent is not null)`,
 		`update member set phone=null,registered=null,consent=null,agreed=null,
    marketing=false,announcements=false,name='Гость',tier='base',hookah=null,tea=null where id=$1`,
+		"update offers set cancelled=now() where vip=$1 and cancelled is null",
 		"delete from sessions where uid=$1",
 		"delete from registration_steps where uid=$1",
 		"delete from table_hint where uid=$1",

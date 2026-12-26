@@ -104,7 +104,7 @@ func (a *App) seat(tx *sql.Tx, b Action) error {
 		if err := tx.QueryRow("select coalesce(party,id) from visits where desk=$1 and ended is null order by party nulls last,id limit 1", b.Desk).Scan(&group); err != nil {
 			return problem("Компания уже закрыла счёт. Запросите новую посадку")
 		}
-		if err := exec(tx, "update visits set party=$1 where id=$1 and ended is null", group); err != nil {
+		if err := exec(tx, "update visits set party=$1 where id=$1 and ended is null and not exists(select from instalments where bill=$1)", group); err != nil {
 			return err
 		}
 	}
@@ -144,6 +144,13 @@ func (a *App) place(tx *sql.Tx, u User, b Action, now time.Time, shift, worker i
 	var desk, count int
 	if err := tx.QueryRow("select id,desk from visits where uid=$1 and ended is null", u.ID).Scan(&visit, &desk); err != nil {
 		return problem("Заказ доступен после посадки. Обратитесь к сотруднику")
+	}
+	var settling bool
+	if err := tx.QueryRow("select exists(select from visits v join instalments i on i.bill=coalesce(v.party,v.id) where v.id=$1)", visit).Scan(&settling); err != nil {
+		return err
+	}
+	if settling {
+		return problem("Уже начат расчёт по долям. Закройте счёт перед новым заказом")
 	}
 	if b.Op == "cart" && b.ID != visit {
 		return problem("Изменился открытый счёт. Обновите меню")

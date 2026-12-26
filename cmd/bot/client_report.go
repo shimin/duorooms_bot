@@ -13,7 +13,7 @@ import (
 // the closed checks and never depend on the guest's current tier.
 const receiptQuery = `
 with checks as (
- select v.id,v.desk,v.started,v.ended,v.payment,v.paid,v.party,v.parts,s.slot,
+ select v.id,v.desk,v.started,v.ended,case when v.payment is null and exists(select from instalments i where i.bill=coalesce(v.party,v.id)) then 'mixed' else v.payment end as payment,v.paid,v.party,v.parts,s.slot,
  coalesce(s.day,((v.ended at time zone $2)-interval '12 hours')::date) as day
  from visits v left join shifts s on s.id=v.paid_shift
  where v.uid=$1 and v.ended is not null and v.paid is not null

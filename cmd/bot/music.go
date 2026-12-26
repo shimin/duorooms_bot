@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -28,16 +29,23 @@ func (a *App) canUpload(uid int64) bool {
 	return e == nil && yes
 }
 func (a *App) music(tx *sql.Tx, u User, b Action, shift int64) error {
+	if b.Op == "attach" {
+		if !u.dj() || b.File == "" {
+			return denied
+		}
+		return exec(tx, `update tracks set file=$2 where id=$1 and state='queued' and source<>'' and file is null
+   and not exists(select from tracks where file=$2 and state in ('playing','queued'))`, b.ID, b.File)
+	}
 	if b.Op == "track" || b.Op == "link" {
 		if shift == 0 || len(b.Text) > 180 || strings.TrimSpace(b.Text) == "" {
 			return denied
 		}
 		if b.Op == "link" {
 			parsed, e := url.Parse(b.Link)
-			if e != nil || parsed.Scheme != "https" || parsed.Hostname() == "" || parsed.User != nil {
+			if e != nil || parsed.Scheme != "https" || parsed.Hostname() == "" || parsed.User != nil || strings.Contains(b.Link, "\\") || b.File != "" {
 				return denied
 			}
-			if parsed.Hostname() != "music.yandex.ru" && !strings.HasSuffix(strings.ToLower(parsed.Path), ".mp3") {
+			if parsed.Host != "music.yandex.ru" && !strings.HasSuffix(strings.ToLower(parsed.Path), ".mp3") {
 				return denied
 			}
 		} else if b.File == "" {
@@ -49,39 +57,56 @@ func (a *App) music(tx *sql.Tx, u User, b Action, shift int64) error {
  and not exists(select from tracks where file=$5 and state in ('queued','playing'))`, u.ID, shift, b.Text, b.Link, b.File)
 	}
 	if b.Op == "like" {
-		return exec(tx, `insert into likes(track,uid) select id,$1 from tracks where id=$2 and state in ('queued','playing','played') and file is not null and exists(select from visits where uid=$1 and ended is null) on conflict do nothing`, u.ID, b.ID)
+		return exec(tx, `insert into likes(track,uid) select id,$1 from tracks where id=$2 and state in ('queued','playing','played') and file is not null and exists(select from visits where uid=$1 and ended is null)
+ and not exists(select from likes l join tracks v on v.id=l.track where l.uid=$1 and v.file=tracks.file)
+ on conflict do nothing`, u.ID, b.ID)
 	}
 	if !u.dj() {
 		return denied
 	}
 	switch b.Op {
 	case "mode":
-		if b.Value != "guest" && b.Value != "mixed" {
-			return problem("Для фонового потока нужен подключённый источник")
+		if b.Value != "guest" && b.Value != "mixed" && b.Value != "yandex" {
+			return denied
+		}
+		if b.Text != "" {
+			if b.Text != "music" && b.Text != "radio" {
+				return denied
+			}
+			if err := exec(tx, "insert into settings values('background',$1) on conflict(key) do update set val=$1", b.Text); err != nil {
+				return err
+			}
 		}
 		return exec(tx, "insert into settings values('mode',$1) on conflict(key) do update set val=$1", b.Value)
+	case "fulfilled":
+		return exec(tx, "update tracks set state='played',started=now() where id=$1 and state='queued' and file is null and source<>''", b.ID)
 	case "dismiss":
 		return exec(tx, "update tracks set state='rejected',file=null where id=$1 and state='queued'", b.ID)
 	case "raise":
 		return exec(tx, "update tracks set rank=(select max(rank)+1 from tracks) where id=$1 and state='queued'", b.ID)
 	case "skip":
-		return exec(tx, "update tracks set state='played' where id=$1 and state='playing'", b.ID)
+		if err := exec(tx, "update tracks set state='played',position_ms=0 where id=$1 and state='playing'", b.ID); err != nil {
+			return err
+		}
+		return expireMusic(tx, 0)
 	case "play":
 		if _, e := tx.Exec("update tracks set state='played' where state='playing'"); e != nil {
 			return e
 		}
-		return exec(tx, "update tracks set state='playing',started=now() where id=$1 and state in ('queued','played') and file is not null", b.ID)
+		return exec(tx, `update tracks set state='playing',started=now(),position_ms=0 where id=$1 and state in ('queued','played') and file is not null
+  and not exists(select from settings where key='mode' and val='yandex')`, b.ID)
 	}
 	return denied
 }
 func expireMusic(tx *sql.Tx, shift int64) error {
-	_, e := tx.Exec(`update tracks set state='expired' where shift_id=$1 and state='queued'`, shift)
+	_, e := tx.Exec(`update tracks set state='expired',file=null where shift_id=$1 and state='queued'`, shift)
 	if e != nil {
 		return e
 	}
 	_, e = tx.Exec(`update tracks set file=null where state not in ('playing','queued') and file is not null
  and shift_id in(select id from shifts where closed is not null)
- and id not in(select t.id from tracks t join likes l on l.track=t.id where t.file is not null and state='played' group by t.id order by count(*) desc,t.started desc,t.id desc limit 100)`)
+ and file not in(select file from music_rating where votes>0 and recent is not null order by votes desc,recent desc,last_id desc limit 100)
+ and not exists(select from tracks x where x.file=tracks.file and x.state in ('playing','queued'))`)
 	return e
 }
 func (a *App) cleanup() error {
@@ -146,6 +171,9 @@ func mp3valid(r io.Reader) (ok bool) {
 	}
 }
 func (a *App) storeMP3(uid int64, title, key string, src io.Reader) error {
+	return a.saveAudio(uid, Action{Op: "track", Key: key, Text: title}, src)
+}
+func (a *App) saveAudio(uid int64, b Action, src io.Reader) error {
 	if !mediaLock.TryLock() {
 		return problem("Дождитесь окончания другой загрузки")
 	}
@@ -183,17 +211,23 @@ func (a *App) storeMP3(uid int64, title, key string, src io.Reader) error {
 	if e = os.Rename(f.Name(), filepath.Join(a.media, name)); e != nil {
 		return e
 	}
-	if title == "" {
-		title = "Мой трек"
+	if b.Text == "" {
+		b.Text = "Мой трек"
 	}
-	return a.perform(uid, Action{Op: "track", Key: key, Text: title, File: name})
+	b.File = name
+	return a.perform(uid, b)
 }
 func (a *App) upload(w http.ResponseWriter, r *http.Request, u User) {
-	if r.Header.Get("X-Rights") != "yes" || !a.canUpload(u.ID) {
+	b := Action{Op: "track", Key: secret(), Text: r.URL.Query().Get("title")}
+	if r.URL.Query().Has("request") {
+		b.Op = "attach"
+		b.ID, _ = strconv.ParseInt(r.URL.Query().Get("request"), 10, 64)
+	}
+	if r.Header.Get("X-Rights") != "yes" || (b.Op == "track" && !a.canUpload(u.ID)) || (b.Op == "attach" && (!u.dj() || b.ID <= 0)) {
 		http.Error(w, "Проверьте права на трек, визит и лимит очереди", 403)
 		return
 	}
-	e := a.storeMP3(u.ID, r.URL.Query().Get("title"), secret(), http.MaxBytesReader(w, r.Body, fileLimit+1))
+	e := a.saveAudio(u.ID, b, http.MaxBytesReader(w, r.Body, fileLimit+1))
 	if e != nil {
 		msg := "Проверьте MP3 и очередь"
 		var p problem
@@ -223,6 +257,16 @@ func (a *App) lease(w http.ResponseWriter, r *http.Request, u User) {
 	if !u.dj() || len(tab) != 36 {
 		http.Error(w, "Нет доступа", 403)
 		return
+	}
+	if id, err := strconv.ParseInt(r.URL.Query().Get("id"), 10, 64); err == nil && id > 0 {
+		pos, err := strconv.Atoi(r.URL.Query().Get("ms"))
+		if err == nil && pos >= 0 && pos <= 1800000 {
+			if _, err = a.db.Exec(`update tracks set position_ms=$3 where id=$1 and state='playing'
+    and exists(select from dj_lease where tab=$2 and session=$4 and expires>now())`, id, tab, pos, key); err != nil {
+				http.Error(w, "Не удалось сохранить позицию", 500)
+				return
+			}
+		}
 	}
 	if r.URL.Query().Has("stop") {
 		a.db.Exec("delete from dj_lease where session=$1 and tab=$2", key, tab)

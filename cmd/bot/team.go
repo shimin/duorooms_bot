@@ -70,11 +70,19 @@ func (a *App) team(tx *sql.Tx, u User, b Action, now time.Time) error {
 			}
 		}
 		return exec(tx, "update member set role=$1,paused=case when $1 in ('guest','dj') then false else paused end where id=$2 and registered is not null", b.Value, b.UID)
+	case "offer", "stopOffer":
+		return a.offer(tx, u, b, now)
 	case "tier", "rates":
 		if !u.manager() {
 			return denied
 		}
 		if b.Op == "tier" {
+			if b.Value != "vip" {
+				b.Amount, b.Rate = nil, nil
+				if _, err := tx.Exec("update offers set cancelled=now() where vip=$1 and cancelled is null", b.UID); err != nil {
+					return err
+				}
+			}
 			return exec(tx, "update member set tier=$1,hookah=$2,tea=$3 where id=$4 and registered is not null", b.Value, b.Amount, b.Rate, b.UID)
 		}
 		if b.Amount == nil || b.Rate == nil || b.TeaRate == nil {
@@ -165,6 +173,9 @@ func (a *App) team(tx *sql.Tx, u User, b Action, now time.Time) error {
 		if e = exec(tx, `update shifts s set worker=m.id,closed=now(),fixed=m.fixed,per_item=m.per_item,per_tea=m.per_tea,summary=shift_totals(s.id)
  from member m where s.id=$1 and m.id=coalesce(s.worker,$2)`, b.ID, u.ID); e != nil {
 			return e
+		}
+		if _, err := tx.Exec("update handovers set cancelled=now() where shift_id=$1 and accepted is null and cancelled is null", b.ID); err != nil {
+			return err
 		}
 		return expireMusic(tx, b.ID)
 	case "need":

@@ -25,7 +25,7 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-//go:embed schema.sql web/*
+//go:embed schema.sql web/* dj/*
 var files embed.FS
 var GitHash, BuildDate string
 
@@ -176,12 +176,13 @@ func (a *App) router() http.Handler {
 		w.Write(img)
 	})
 	m.HandleFunc("GET /readyz", a.readiness)
+	m.HandleFunc("GET /2k-dj.zip", djExtension)
 	m.HandleFunc("GET /build-info", func(w http.ResponseWriter, r *http.Request) {
 		reply(w, map[string]string{"git_hash": GitHash, "build_date": BuildDate})
 	})
 	m.HandleFunc("GET /policy", a.document("Политика обработки персональных данных", a.cfg.Club.Policy))
 	m.HandleFunc("GET /consent", a.document("Согласие на обработку персональных данных", a.cfg.Club.Consent))
-	for _, path := range []string{"", "app", "staff", "music", "club.css", "club.js"} {
+	for _, path := range []string{"", "app", "staff", "music", "club.css", "club.js", "deck.js"} {
 		route := path
 		if route == "" {
 			route = "{$}"

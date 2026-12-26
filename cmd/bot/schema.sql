@@ -101,13 +101,26 @@ CREATE TABLE IF NOT EXISTS jobs (
 CREATE TABLE IF NOT EXISTS reports (
  kind text NOT NULL, first_day date NOT NULL, last_day date NOT NULL, data jsonb NOT NULL, PRIMARY KEY(kind,first_day)
 );
+-- Split settlements book each receipt in the actual shift. The closed
+-- visit still holds the price of each guest's own lines for their history.
+CREATE TABLE IF NOT EXISTS instalments(
+ bill bigint NOT NULL REFERENCES visits, seq int NOT NULL, parts int NOT NULL CHECK(parts BETWEEN 2 AND 100),
+ amount bigint NOT NULL CHECK(amount>0), method text NOT NULL CHECK(method IN ('cash','card','transfer')),
+ shift_id bigint NOT NULL REFERENCES shifts, cashier bigint NOT NULL REFERENCES member,
+ paid_at timestamptz NOT NULL DEFAULT now(), PRIMARY KEY(bill,seq), CHECK(seq BETWEEN 1 AND parts)
+);
+CREATE OR REPLACE VIEW receipts AS
+ SELECT paid_shift as shift_id,payment as method,paid as amount FROM visits v
+ WHERE paid_shift is not null AND NOT EXISTS(select from instalments i where i.bill=coalesce(v.party,v.id))
+ UNION ALL SELECT shift_id,method,amount FROM instalments;
+
 CREATE OR REPLACE FUNCTION shift_totals(sid bigint) RETURNS jsonb
 LANGUAGE sql STABLE AS $$
  SELECT jsonb_build_object(
- 'paid',coalesce((select sum(paid) from visits where paid_shift=sid),0),
- 'cash',coalesce((select sum(paid) from visits where paid_shift=sid and payment='cash'),0),
- 'card',coalesce((select sum(paid) from visits where paid_shift=sid and payment='card'),0),
- 'transfer',coalesce((select sum(paid) from visits where paid_shift=sid and payment='transfer'),0),
+ 'paid',coalesce((select sum(amount) from receipts where shift_id=sid),0),
+ 'cash',coalesce((select sum(amount) from receipts where shift_id=sid and method='cash'),0),
+ 'card',coalesce((select sum(amount) from receipts where shift_id=sid and method='card'),0),
+ 'transfer',coalesce((select sum(amount) from receipts where shift_id=sid and method='transfer'),0),
  'bills',(select count(distinct coalesce(party,id)) from visits where paid_shift=sid),
  'cancelled',(select count(*) from orders where shift_id=sid and state='cancelled'),
  'hookahs',count(*) filter(where item in ('hookah','set')),
@@ -200,3 +213,73 @@ CREATE INDEX IF NOT EXISTS batch_lines ON order_batch(batch);
 CREATE TABLE IF NOT EXISTS registration_steps (
  uid bigint PRIMARY KEY, version text NOT NULL, expires timestamptz NOT NULL
 );
+
+ALTER TABLE tracks ADD COLUMN IF NOT EXISTS position_ms int NOT NULL DEFAULT 0;
+CREATE INDEX IF NOT EXISTS music_files ON tracks(file) WHERE file IS NOT NULL;
+CREATE OR REPLACE VIEW music_rating AS
+ SELECT t.file,count(distinct l.uid) as votes,max(t.started) as recent,max(t.id) as last_id
+ FROM tracks t left join likes l on l.track=t.id
+ WHERE t.file is not null AND t.state IN ('played','queued','playing')
+ GROUP BY t.file;
+
+-- Accepted handovers preserve the outgoing employee's rates and served lines.
+CREATE TABLE IF NOT EXISTS handovers(
+ id bigserial PRIMARY KEY, shift_id bigint NOT NULL REFERENCES shifts, revision bigint NOT NULL,
+ outgoing bigint REFERENCES member, incoming bigint NOT NULL REFERENCES member,
+ requested_by bigint NOT NULL REFERENCES member, requested timestamptz NOT NULL DEFAULT now(),
+ accepted timestamptz, cancelled timestamptz, fixed int, per_item int, per_tea int,
+ CHECK(outgoing<>incoming), CHECK(accepted is null or cancelled is null)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS one_handover ON handovers(shift_id)
+ WHERE accepted IS NULL AND cancelled IS NULL;
+CREATE TABLE IF NOT EXISTS served_before_transfer(
+ line bigint PRIMARY KEY REFERENCES orders, handover bigint NOT NULL REFERENCES handovers
+);
+CREATE OR REPLACE VIEW payroll AS
+ WITH segments as (
+ select h.shift_id,h.id as handover,h.outgoing as worker,h.fixed,h.per_item,h.per_tea
+ from handovers h where h.accepted is not null and h.outgoing is not null
+ union all
+ select s.id,null,s.worker,
+ case when exists(select from handovers h where h.shift_id=s.id and h.accepted is not null and h.outgoing is not null)
+ then 0 else coalesce(s.fixed,m.fixed) end,
+ coalesce(s.per_item,m.per_item),coalesce(s.per_tea,m.per_tea)
+ from shifts s join member m on m.id=s.worker
+ ), items as (
+ select p.served_shift as shift_id,b.handover,
+ count(*) filter(where p.item in ('hookah','set')) as hookahs,
+ count(*) filter(where p.total>p.hookah_price and v.ended is not null) as teas
+ from priced p join visits v on v.id=p.visit left join served_before_transfer b on b.line=p.id
+ where p.state='served' group by p.served_shift,b.handover
+ )
+ select s.id,s.day,s.slot,s.starts,s.closed,x.worker,
+ sum(coalesce(i.hookahs,0))::bigint as hookahs,sum(coalesce(i.teas,0))::bigint as paid_teas,
+ sum(x.fixed + x.per_item*coalesce(i.hookahs,0)+ x.per_tea*coalesce(i.teas,0))::bigint as earned
+ from segments x join shifts s on s.id=x.shift_id
+ left join items i on i.shift_id=s.id and i.handover is not distinct from x.handover
+ group by s.id,x.worker;
+
+ALTER TABLE bookings ADD COLUMN IF NOT EXISTS retry_at timestamptz;
+ALTER TABLE bookings ADD COLUMN IF NOT EXISTS attempts int NOT NULL DEFAULT 0;
+-- Cancel queued call tasks and reminders immediately on every transition,
+-- including rescheduling, cancellation, no-show and withdrawal.
+CREATE OR REPLACE FUNCTION cancel_booking_jobs() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+ IF NEW.confirmed IS NOT NULL OR NEW.status<>'booked' THEN
+  NEW.retry_at:=null;
+  UPDATE jobs SET state='cancelled',body='{}' WHERE state='pending' AND
+  (key LIKE 'booking:'||NEW.id||':%' OR
+  (NEW.status<>'booked' AND key IN ('remind:'||NEW.id,'booking-decision:'||NEW.id)));
+ END IF;
+ RETURN NEW;
+END $$;
+DROP TRIGGER IF EXISTS booking_jobs ON bookings;
+CREATE TRIGGER booking_jobs BEFORE UPDATE OF confirmed,status ON bookings FOR EACH ROW EXECUTE FUNCTION cancel_booking_jobs();
+
+CREATE TABLE IF NOT EXISTS offers (
+ id bigserial PRIMARY KEY, vip bigint REFERENCES member,
+ first_day date NOT NULL, last_day date NOT NULL CHECK(last_day>=first_day),
+ hookah int NOT NULL CHECK(hookah>=0), tea int NOT NULL CHECK(tea>=0),
+ author bigint NOT NULL REFERENCES member, cancelled timestamptz
+);
+CREATE INDEX IF NOT EXISTS active_offers ON offers(vip,first_day,last_day) WHERE cancelled IS NULL;

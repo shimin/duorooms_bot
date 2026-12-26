@@ -91,8 +91,9 @@ function notify(s) {
   $('#toast').hidden = false
   toastTimer = setTimeout(() => ($('#toast').hidden = true), 4200)
 }
-async function request(url, body, headers = {}) {
+async function request(url, body, headers = {}, keepalive = false) {
   const response = await fetch(url, {
+    keepalive,
     headers: { 'X-Club': '1', 'X-Device': device, ...headers },
     ...(body !== undefined
       ? {
@@ -115,26 +116,43 @@ async function request(url, body, headers = {}) {
   }
   return response.json()
 }
-let loadNumber = 0
+let loadNumber = 0,
+  deferredQueue = false
 async function load(silent = false, month = S?.month) {
   const current = ++loadNumber
   const params = new URLSearchParams(filter)
   if (month) params.set('month', month)
   const s = await request('/api/state' + (params.size ? '?' + params : ''))
   if (current !== loadNumber) return
-  const unchanged = silent && JSON.stringify(s) === JSON.stringify(S)
+  const unchanged =
+    silent && !deferredQueue && JSON.stringify(s) === JSON.stringify(S)
+  if (silent && connected && s.dj && s.me.id === S.me.id && tab === 'music') {
+    if (unchanged) return
+    if ($('details[open]') || $('form :focus')) {
+      deferredQueue = true
+      S.queue = s.queue
+      S.mode = s.mode
+      syncDeck()
+      return
+    }
+  }
   if (
     silent &&
+    s.dj === S.dj &&
+    s.me.id === S.me.id &&
     (unchanged ||
       $('form :focus') ||
       $('details[open]') ||
       $('form [name=ps]:checked') ||
       (tab === 'floor' &&
         [...document.querySelectorAll('.shares')].some(
-          (x) => x.closest('form').elements.qty.value !== '1',
+          (x) =>
+            !x.closest('form').elements.qty.readOnly &&
+            x.closest('form').elements.qty.value !== '1',
         )))
   )
     return
+  deferredQueue = false
   S = s
   render()
 }
@@ -250,6 +268,7 @@ function render() {
       nav.getBoundingClientRect().left -
       (nav.clientWidth - active.offsetWidth) / 2
   $('#deck').hidden = tab !== 'music' || !S.dj
+  if (connected && $('#deck').hidden) stopDeck()
   if (!tabs.includes(tab)) {
     view.innerHTML = text('Нет доступа. Выберите доступный раздел.')
     return
@@ -349,7 +368,11 @@ function book() {
           (x) =>
             row('<b>Стол № ' + x.desk + '</b>', tag(x.guests + ' чел.')) +
             text(date(x.starts) + ' — ' + time(x.ends)) +
-            text(x.confirmed ? 'Бронь подтверждена' : 'Ожидает подтверждения') +
+            text(
+              x.confirmed
+                ? 'Бронь подтверждена'
+                : 'Ожидает подтверждения. Мы перезвоним вам.',
+            ) +
             '<div class="controls">' +
             button('Перенести', 'change', { id: x.id }) +
             button('Отменить', 'cancel', { id: x.id }, 'muted warn') +
@@ -439,29 +462,44 @@ function paymentPanel(v) {
   if (v.party && v.party !== v.id)
     return text('Общий счёт закрывается у гостя со счётом №' + v.party)
   const total = v.shared_due ?? v.due
+  const n = v.shares || 1
+  const method = opts('Оплата на месте', 'value', [
+    ['cash', 'Наличные'],
+    ['card', 'Карта'],
+    ['transfer', 'Перевод'],
+  ])
+  const controls =
+    method +
+    field(
+      'Разделить поровну · человек',
+      'qty',
+      'number',
+      n,
+      v.received ? 'readonly' : 'required min="1" max="100"',
+    ) +
+    '<p class="shares" data-total="' +
+    total +
+    '">' +
+    split(total, n) +
+    '</p>'
+  const partial =
+    '<button class="muted part" ' +
+    (v.received ? '' : 'hidden') +
+    '>Принять долю ' +
+    (v.received + 1) +
+    '</button>'
   return (
     form(
       'pay',
-      opts('Оплата на месте', 'value', [
-        ['cash', 'Наличные'],
-        ['card', 'Карта'],
-        ['transfer', 'Перевод'],
-      ]) +
-        field(
-          'Разделить поровну · человек',
-          'qty',
-          'number',
-          1,
-          'required min="1" max="100"',
-        ) +
-        '<p class="shares" data-total="' +
-        total +
-        '">' +
-        split(total, 1) +
-        '</p>',
-      'Закрыть счёт',
-      { id: v.id, amount: total },
-    ) + (v.party ? '' : form('move', deskSelect(), 'Пересадить', { id: v.id }))
+      controls + (v.received ? '' : partial),
+      v.received
+        ? 'Принять долю ' + (v.received + 1) + ' из ' + n
+        : 'Закрыть счёт',
+      { id: v.id, amount: total, revision: v.received },
+    ) +
+    (v.party || v.received
+      ? ''
+      : form('move', deskSelect(), 'Пересадить', { id: v.id }))
   )
 }
 function groupItems(lines) {
@@ -547,6 +585,18 @@ function bill(v, staff = false) {
       (v.party
         ? row('<b>Общий счёт №' + v.party + '</b>', money(v.shared_due))
         : '') +
+      (v.received
+        ? text(
+            'Получено ' +
+              v.received +
+              ' из ' +
+              v.shares +
+              ' долей · ' +
+              money(v.collected) +
+              ' · осталось ' +
+              money((v.shared_due ?? v.due) - v.collected),
+          )
+        : '') +
       (staff ? paymentPanel(v) : ''),
     staff && state ? 'pending-' + state : '',
   )
@@ -596,6 +646,10 @@ function menu() {
   const v = myVisit(),
     u = S.me
   if (!v) return walkIn()
+  if (v.received)
+    return stack(
+      text('Идёт расчёт по долям. Приём заказов завершён.') + bill(v),
+    )
   if (v.id !== cartVisit) {
     cart = []
     cartVisit = v.id
@@ -645,9 +699,12 @@ function menu() {
     ['green', 'Зелёный'],
   ])
   return stack(
-    text(
-      'С 12:00 до 18:00 один чай к каждому кальяну бесплатно. Можно дозаказать до 18:00 в этом же счёте.',
-    ) +
+    (u.offerUntil
+      ? tag('Спеццены по ' + date(u.offerUntil, false) + ' включительно')
+      : '') +
+      text(
+        'С 12:00 до 18:00 один чай к каждому кальяну бесплатно. Можно дозаказать до 18:00 в этом же счёте.',
+      ) +
       grid(
         [
           ['hookah', 'Кальян', u.hookah],
@@ -701,11 +758,13 @@ function profile() {
             'announcements',
             { ps: !sub },
           ) +
-          button(
-            S.me.marketing ? 'Отключить акции' : 'Подписаться на акции',
-            'subscribe',
-            { ps: !S.me.marketing },
-          ) +
+          (S.notify || S.me.marketing
+            ? button(
+                S.me.marketing ? 'Отключить акции' : 'Подписаться на акции',
+                'subscribe',
+                { ps: !S.me.marketing },
+              )
+            : '') +
           button('Выйти', 'logout') +
           '</div>' +
           (S.me.role === 'guest' && !demo
@@ -773,7 +832,12 @@ function floor() {
             row(esc(x.name) + ' · ' + date(x.starts), tag('№' + x.desk)) +
             text(x.guests + ' гостей') +
             (x.confirmed
-              ? button('Посадить', 'seat', { id: x.id })
+              ? '<div class="controls">' +
+                button('Посадить', 'seat', { id: x.id }) +
+                (Date.parse(x.starts) <= Date.now()
+                  ? button('Не пришли', 'missed', { id: x.id }, 'muted warn')
+                  : '') +
+                '</div>'
               : text(
                   x.phone
                     ? 'Перезвонить · <a href="tel:' +
@@ -790,6 +854,11 @@ function floor() {
                   { id: x.id, ps: true },
                   '',
                 ) +
+                (x.retry_at
+                  ? text('Повторный звонок в ' + time(x.retry_at))
+                  : Date.parse(x.ends) > Date.now() + 900000
+                    ? button('Не дозвонился', 'retryBooking', { id: x.id })
+                    : '') +
                 button('Отклонить', 'bookingDecision', {
                   id: x.id,
                   ps: false,
@@ -939,6 +1008,109 @@ function publishedAnnouncement(post) {
   </article>`
 }
 
+function currentHandover() {
+  const x = S.shifts.find(
+    (s) =>
+      !s.closed &&
+      Date.parse(s.starts) <= Date.now() &&
+      Date.parse(s.ends) > Date.now(),
+  )
+  if (!x) return ''
+  const transfer = S.handover.find((h) => h.shift_id === x.id)
+  const context = text(
+    shiftTitle(x) +
+      ' · ' +
+      esc(x.name || 'Без назначения') +
+      ' · открытых визитов ' +
+      S.visits.length,
+  )
+  if (transfer) {
+    const mine = transfer.incoming === S.me.id
+    return card(
+      'Передача смены',
+      context +
+        text('Ждём подтверждения · ' + esc(transfer.name)) +
+        '<div class="controls">' +
+        (mine
+          ? button(
+              'Принять текущую смену',
+              'acceptHandover',
+              { id: transfer.id },
+              '',
+            )
+          : '') +
+        (mine || S.manage
+          ? button(mine ? 'Отклонить' : 'Отменить передачу', 'cancelHandover', {
+              id: transfer.id,
+            })
+          : '') +
+        '</div>',
+      'requests',
+    )
+  }
+  if (!S.manage) return ''
+  const targets = activeWorkers().filter((w) => w.id !== x.worker)
+  if (!targets.length) return ''
+  return details(
+    'Передать текущую смену',
+    context +
+      text(
+        'До подтверждения ответственный остаётся прежним. Фикс за смену получит первый ответственный. Позиции учитываются по времени подачи.',
+      ) +
+      form(
+        'handover',
+        opts('Кому передать', 'uid', [
+          ['', 'Выберите сотрудника'],
+          ...targets.map((w) => [w.id, w.name]),
+        ]),
+        'Запросить подтверждение',
+        pick(x),
+      ),
+  )
+}
+function weekCopy() {
+  const d = new Date(selectedDay + 'T00:00:00Z')
+  d.setUTCDate(d.getUTCDate() - ((d.getUTCDay() + 6) % 7))
+  const day = (n) => new Date(+d + 86400000 * n).toISOString().slice(0, 10)
+  const pair = (n) => S.shifts.filter((s) => s.day === day(n))
+  const active = new Set(activeWorkers().map((w) => w.id))
+  let lines = '',
+    picks = []
+  for (let i = 0; i < 7; i++) {
+    const source = pair(i),
+      target = pair(i + 7)
+    if (
+      source.length !== 2 ||
+      !source.every((s) => active.has(s.worker)) ||
+      !isEmptyDay(target)
+    )
+      continue
+    picks.push(...source.map(pick), ...target.map(pick))
+    lines += row(
+      date(target[0].starts, false),
+      source.map((s) => esc(s.name)).join(' · '),
+    )
+  }
+  return details(
+    'Копировать неделю с ' + date(d, false),
+    text(
+      'Заполним пустые дни следующей недели с ' +
+        date(day(7), false) +
+        ' по ' +
+        date(day(13), false) +
+        '. Копируются пары смен активных сотрудников. Назначения потребуют подтверждения.',
+    ) +
+      (lines
+        ? lines +
+          button(
+            'Копировать смены',
+            'copyWeek',
+            { date: day(0), shifts: picks },
+            '',
+          )
+        : text('Нет подходящих пар смен. Занятые дни пропускаются.')),
+  )
+}
 function shiftCard(x) {
   const mine = x.worker === S.me.id,
     future = upcoming(x)
@@ -1163,7 +1335,12 @@ function shifts() {
       ? `<button type="button" class="muted" data-day="${overnight.day}">Сейчас · смена за ${date(overnight.day, false)} до ${time(overnight.ends)}</button>`
       : ''
   return stack(
-    live + calendarGrid(days) + actions + dayDetails(days.get(selectedDay)),
+    live +
+      calendarGrid(days) +
+      actions +
+      (S.staff ? currentHandover() : '') +
+      (S.manage && selectedDay ? weekCopy() : '') +
+      dayDetails(days.get(selectedDay)),
   )
 }
 
@@ -1278,7 +1455,12 @@ const localStamp = (v) =>
     dateStyle: 'short',
     timeStyle: 'short',
   })
-const payment = { card: 'Карта', cash: 'Наличные', transfer: 'Перевод' }
+const payment = {
+  card: 'Карта',
+  cash: 'Наличные',
+  transfer: 'Перевод',
+  mixed: 'Несколько способов',
+}
 async function showChecks({ uid, from, to }) {
   const host = $('#receipts')
   host.textContent = 'Загружаем чеки…'
@@ -1473,7 +1655,42 @@ function reports() {
             button('Скачать CSV', 'csv'),
         ),
     ) +
+      details(
+        'Начисления по сотрудникам',
+        list(
+          S.payroll,
+          (p) =>
+            row(date(p.starts) + ' · ' + esc(p.name), money(p.earned)) +
+            text(
+              (p.closed ? 'Закрыта' : 'Предварительно') +
+                ' · кальянов ' +
+                p.hookahs +
+                ' · платного чая ' +
+                p.paid_teas,
+            ),
+        ),
+      ) +
       (S.manage ? spending(true) : '') +
+      (S.collections?.length
+        ? details(
+            'Платежи по долям',
+            list(
+              S.collections,
+              (c) =>
+                row(
+                  'Счёт №' + c.bill + ' · ' + c.seq + ' из ' + c.parts,
+                  money(c.amount),
+                ) +
+                text(
+                  localStamp(c.paid_at) +
+                    ' · ' +
+                    payment[c.method] +
+                    ' · ' +
+                    esc(c.name),
+                ),
+            ),
+          )
+        : '') +
       card(
         'Смены',
         list(
@@ -1498,7 +1715,7 @@ function reports() {
         card(
           'Расчёт зарплаты',
           list(S.manage ? workers() : [S.me], (w) => {
-            const shifts = S.reports.filter(
+            const shifts = S.payroll.filter(
                 (x) => x.worker === w.id && x.closed,
               ),
               earned = sum(shifts, 'earned'),
@@ -1803,10 +2020,45 @@ function assignmentRequests() {
   )
 }
 
+function offers() {
+  return details(
+    'Скидки Top и VIP',
+    text(
+      'Период по рабочим дням, включая обе даты. Укажите цены со скидкой. Дневной чай к кальяну остаётся бесплатным.',
+    ) +
+      list(
+        S.offers,
+        (o) =>
+          row(
+            esc(o.name || 'Вся группа Top'),
+            money(o.hookah) + ' / ' + money(o.tea),
+          ) +
+          text(o.first_day + ' — ' + o.last_day) +
+          button('Завершить скидку', 'stopOffer', { id: o.id }),
+        'Нет активных или запланированных скидок',
+      ) +
+      form(
+        'offer',
+        opts('Для кого', 'uid', [
+          [0, 'Вся группа Top'],
+          ...S.people
+            .filter((p) => p.tier === 'vip')
+            .map((p) => [p.id, 'VIP · ' + p.name + ' · ' + p.id]),
+        ]) +
+          grid(
+            field('С', 'date', 'date', S.today) +
+              field('По', 'end', 'date', S.today),
+          ) +
+          grid(rub('Кальян', 'amount') + rub('Чай', 'rate')),
+        'Сохранить скидку',
+      ),
+  )
+}
 function team() {
   const enabled = S.channel[0].enabled
   return stack(
     rosterPanel() +
+      offers() +
       grid(
         card(
           'Канал анонсов',
@@ -1882,158 +2134,6 @@ function team() {
       ),
   )
 }
-function songs(dj) {
-  const mode = S.mode[0].mode
-  const track = (t) =>
-    row('<b>' + esc(t.title) + '</b>', tag(labels[t.state])) +
-    text(
-      esc(t.author || '') +
-        (t.mine ? ' · Моя заявка' : '') +
-        (t.source ? ' · ' + esc(t.source) : ''),
-    ) +
-    '<div class="controls">' +
-    (t.playable
-      ? button('♥ ' + t.votes, 'like', { id: t.id }, t.liked ? '' : 'muted')
-      : '') +
-    (dj
-      ? (t.playable && t.state !== 'playing'
-          ? button('Играть', 'play', { id: t.id })
-          : '') +
-        (t.state === 'playing'
-          ? button('Дальше', 'skip', { id: t.id })
-          : t.state === 'queued'
-            ? button('Вверх', 'raise', { id: t.id }) +
-              button('Убрать', 'dismiss', { id: t.id })
-            : '')
-      : '') +
-    '</div>'
-  const add = card(
-    'Добавить трек',
-    text(
-      'До двух заявок в очереди. Только файлы с разрешением на воспроизведение.',
-    ) +
-      form(
-        'upload',
-        field(
-          'MP3 до 50 МБ',
-          'file',
-          'file',
-          '',
-          'accept="audio/mpeg,.mp3" required',
-        ) +
-          '<label><input required type="checkbox"> Есть право на воспроизведение</label>',
-        'Загрузить',
-      ) +
-      form(
-        'link',
-        field('Название', 'text') +
-          field('Ссылка на Яндекс Музыку или MP3', 'link', 'url') +
-          text('Ссылка отправляется DJ как заявка.'),
-        'Предложить DJ',
-      ),
-  )
-  const control = card(
-    'Режим',
-    (S.yandex
-      ? S.connected?.length
-        ? button('Выйти из Яндекс ID · ' + esc(S.connected[0].login), 'unlink')
-        : button('Войти с Яндекс ID', 'yandex')
-      : text('Яндекс ID не настроен')) +
-      form(
-        'mode',
-        opts(
-          'Источники',
-          'value',
-          [
-            ['mixed', 'Смешанный'],
-            ['guest', 'Только гости'],
-          ],
-          mode,
-        ),
-        'Выбрать',
-      ) +
-      text(
-        'Яндекс Музыка · источник не подключён. После очереди плеер остановится.',
-      ),
-  )
-  return grid(
-    stack(
-      (dj ? control : add) +
-        card(
-          'Очередь',
-          list(
-            S.queue.filter((t) => t.state !== 'played'),
-            track,
-          ),
-        ),
-    ) +
-      stack(
-        card(
-          'Недавно звучали',
-          list(S.queue.filter((t) => t.state === 'played').slice(0, 20), track),
-        ) +
-          card(
-            'Топ-100',
-            list(
-              S.queue
-                .filter((t) => t.votes && t.playable)
-                .sort((a, b) => b.votes - a.votes)
-                .slice(0, 100),
-              track,
-            ),
-          ),
-      ),
-  )
-}
-const player = $('audio')
-let connected = false
-function syncDeck() {
-  if (!connected) return
-  const playing = S.queue.find((t) => t.state === 'playing')
-  if (!playing) {
-    player.pause()
-    player.removeAttribute('src')
-    player.dataset.id = ''
-    const next = S.queue.find((t) => t.state === 'queued' && t.playable)
-    if (next && !busy) run({ op: 'play', id: next.id })
-  } else if (+player.dataset.id !== playing.id) {
-    player.dataset.id = playing.id
-    player.src = '/api/audio/' + playing.id + '?device=' + device
-    player.play().catch(() => notify('Нажмите ▶ на плеере'))
-  }
-}
-function disconnect() {
-  connected = false
-  player.pause()
-  player.removeAttribute('src')
-  player.dataset.id = ''
-  $('#connect').textContent = 'Включить пульт'
-}
-$('#connect').onclick = async () => {
-  try {
-    if (connected) {
-      disconnect()
-      await request('/api/lease?stop', {})
-      return
-    }
-    await request('/api/lease', {})
-    connected = true
-    $('#connect').textContent = 'Отключить'
-    syncDeck()
-  } catch (e) {
-    notify(e.message)
-  }
-}
-setInterval(async () => {
-  if (!connected) return
-  try {
-    await request('/api/lease', {})
-  } catch (e) {
-    disconnect()
-    notify(e.message)
-  }
-}, 6000)
-player.onended = () => run({ op: 'skip', id: +player.dataset.id })
 function csv() {
   const rows = [
     ['Дата', 'Смена', 'Кальяны', 'Чай', 'Оплата, ₽', 'Зарплата, ₽'],
@@ -2096,6 +2196,8 @@ async function run(b) {
       )
         return
     }
+    if (['play', 'skip', 'mode'].includes(b.op) && !connected)
+      return notify('Сначала включите пульт')
     if (b.op === 'yandex') {
       location.assign(await request('/api/yandex', {}))
       return
@@ -2104,7 +2206,9 @@ async function run(b) {
       await request('/api/login', { code: b.code.trim() })
     else if (b.op === 'upload')
       await request(
-        '/api/upload?title=' + encodeURIComponent(b.file.name),
+        '/api/upload?title=' +
+          encodeURIComponent(b.file.name) +
+          (b.id ? '&request=' + b.id : ''),
         b.file,
         { 'X-Rights': 'yes' },
       )
@@ -2130,6 +2234,24 @@ async function run(b) {
         )
       )
         return
+      if (b.op === 'payPart') {
+        const share =
+          Math.floor(b.amount / b.qty) + (b.revision < b.amount % b.qty ? 1 : 0)
+        if (
+          !confirm(
+            'Доля ' +
+              (b.revision + 1) +
+              ' из ' +
+              b.qty +
+              ' · ' +
+              payment[b.value] +
+              ' · ' +
+              money(share) +
+              '. Подтвердите получение. После первой доли состав счёта фиксируется.',
+          )
+        )
+          return
+      }
       if (b.op === 'reject') {
         b.text = prompt('Причина отмены')
         if (!b.text) return
@@ -2138,6 +2260,12 @@ async function run(b) {
         [
           'close',
           'cancel',
+          'missed',
+          'fulfilled',
+          'offer',
+          'stopOffer',
+          'acceptHandover',
+          'copyWeek',
           'pay',
           'role',
           'ledger',
@@ -2172,6 +2300,14 @@ async function run(b) {
         payload.append('picture', picture)
         await request('/api/action', payload)
       } else await request('/api/action', b)
+      if (b.op === 'copyWeek') {
+        selectedDay = new Date(Date.parse(b.date) + 7 * 86400000)
+          .toISOString()
+          .slice(0, 10)
+        notify('Смены назначены. Ожидается подтверждение')
+        await load(false, selectedDay.slice(0, 7))
+        return
+      }
       if (b.op === 'cart') {
         cart = []
         cartKey = crypto.randomUUID()
@@ -2201,6 +2337,8 @@ async function run(b) {
                 : 'Анонс сохранён'
               : 'Черновик сохранён без публикации'
             : {
+                retryBooking: 'Напомним сотруднику через 15 минут',
+                payPart: 'Доля принята',
                 cart: 'Заказ отправлен',
                 book: 'Заявка отправлена',
                 rebook: 'Перенос ожидает подтверждения',
@@ -2248,9 +2386,15 @@ document.addEventListener('click', async (e) => {
   run(JSON.parse(target.dataset.action))
 })
 view.addEventListener('input', (e) => {
+  if (tab === 'shifts') e.target.form?.classList.add('edited')
   if (e.target.name === 'qty') {
     const el = e.target.form?.querySelector('.shares')
-    if (el) el.textContent = split(+el.dataset.total, +e.target.value)
+    if (el) {
+      el.textContent = split(+el.dataset.total, +e.target.value)
+      const part = e.target.form.querySelector('.part')
+      if (part)
+        part.hidden = +e.target.value < 2 || +el.dataset.total < +e.target.value
+    }
   }
   if (!demo || tab !== 'shifts') return
   const form = e.target.form
@@ -2314,6 +2458,11 @@ view.addEventListener('submit', (e) => {
       ? Number(v)
       : v
   }
+  if (
+    b.op === 'pay' &&
+    (b.revision > 0 || (b.qty > 1 && e.submitter?.classList.contains('part')))
+  )
+    b.op = 'payPart'
   if (b.op === 'hire' || b.op === 'resume') {
     const selected = selectedWork(form)
     const taken = selected.filter((s) => s.worker)
@@ -2339,7 +2488,16 @@ window.addEventListener('hashchange', () => {
 async function refreshSession() {
   if (!S || busy || (document.hidden && !connected)) return
   try {
-    if (['floor', 'music', 'songs', 'menu'].includes(tab)) {
+    if (
+      ['floor', 'music', 'songs', 'menu'].includes(tab) ||
+      (tab === 'shifts' &&
+        S.staff &&
+        !$('#roster-dialog[open]') &&
+        !$('form [type=file]')?.files?.length &&
+        ![...document.querySelectorAll('form')].some((f) =>
+          f.matches('.edited'),
+        ))
+    ) {
       await load(true)
     } else {
       const current = S.me.id

@@ -1020,3 +1020,47 @@ details[id^='batch-'] {
     display: none;
   }
 }
+
+#deck {
+  padding: 14px 18px;
+  border: 1px solid var(--line);
+  border-radius: var(--r);
+}
+#air {
+  flex: 1 1 190px;
+  overflow-wrap: anywhere;
+}
+#air:not(.warn) {
+  color: var(--accent);
+}
+.sources,
+.provider-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 14px 0;
+}
+.sources button {
+  flex: 1 1 auto;
+  font-size: 14px;
+  padding: 9px 12px;
+  border-radius: 32px;
+}
+.provider-links {
+  justify-content: space-between;
+  font-size: 14px;
+}
+.console details {
+  padding: 14px 0 0;
+  border-top: 1px solid var(--line);
+  border-radius: 0;
+}
+.console summary {
+  font-size: 16px;
+}
+.console ol {
+  padding-left: 1.25em;
+}
+.console li + li {
+  margin-top: 12px;
+}
