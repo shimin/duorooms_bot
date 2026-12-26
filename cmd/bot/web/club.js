@@ -128,7 +128,27 @@ async function init() {
       ['Клиент', 'Top', 'VIP', 'Смена', 'Админ', 'Хозяин', 'DJ']
         .map((x, i) => `<a href="#" data-demo="${101 + i}">${x}</a>`)
         .join('')
-  } else tg?.ready()
+  } else {
+    tg?.ready()
+    if (tg?.initData) {
+      try {
+        await request('/api/login', { initData: tg.initData })
+      } catch (e) {
+        login()
+        notify(e.message)
+        return
+      }
+    }
+  }
+  if (!location.hash && new URLSearchParams(location.search).has('view')) {
+    history.replaceState(
+      null,
+      '',
+      path +
+        '#' +
+        encodeURIComponent(new URLSearchParams(location.search).get('view')),
+    )
+  }
   try {
     await load()
   } catch (e) {
@@ -143,8 +163,6 @@ async function init() {
             (path === '/staff' ? 106 : path === '/music' ? 107 : 101),
           {},
         )
-      else if (tg?.initData)
-        await request('/api/login', { initData: tg.initData })
       else return login()
       await load()
     } catch (e) {
@@ -213,7 +231,9 @@ function book() {
   return grid(
     card(
       b ? 'Перенести бронь' : 'Стол на два часа',
-      text('Чебоксары · время московское') +
+      text(
+        'Чебоксары · время московское. Ночные часы подписаны датой следующего дня.',
+      ) +
         form(
           'book',
           opts(
@@ -266,7 +286,7 @@ function available() {
     ) {
       if (ms <= Date.now()) continue
       const local = new Date(ms + 10800000).toISOString().slice(0, 16)
-      options += `<option value="${local}" ${prev === local ? 'selected' : ''}>${time(ms)}</option>`
+      options += `<option value="${local}" ${prev === local ? 'selected' : ''}>${time(ms)}${local.slice(0, 10) !== s.day ? ' · ' + date(ms, false) : ''}</option>`
     }
   clock.innerHTML = options
   const start = Date.parse(clock.value + ':00+03:00')

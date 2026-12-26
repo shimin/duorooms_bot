@@ -302,3 +302,15 @@ func TestTeaAllocation(t *testing.T) {
 		t.Fatal("late settlement", teas)
 	}
 }
+
+func TestMiniAppLaunch(t *testing.T) {
+	a := testApp(t)
+	a.cfg.Club.URL = "https://example.test"
+	m := &tbot.Message{Chat: &tbot.Chat{ID: 1, Type: tbot.ChatTypePrivate}, From: &tbot.User{ID: 1}, Text: "/start home"}
+	check(t, a.ServeUpdate(&tbot.Update{ID: 100, Message: m}))
+	var raw string
+	check(t, a.db.QueryRow("select body->'reply_markup'->>'inline_keyboard' from jobs where key='reply:100'").Scan(&raw))
+	if !strings.Contains(raw, "/app?view=book") || !strings.Contains(raw, "/staff") || !strings.Contains(raw, "/music") {
+		t.Fatal(raw)
+	}
+}

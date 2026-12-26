@@ -99,6 +99,9 @@ func (a *App) ServeUpdate(up *tbot.Update) error {
 			return send("Ознакомьтесь с отдельным согласием на обработку персональных данных\n"+c.URL+"/consent\nПолитика — "+c.URL+"/policy\nОтзыв согласия — /revoke", keyboard([]object{button("Согласен · " + version[:12]), button("Отказаться")}))
 		}
 		if m.Text == "Отказаться" {
+			if _, e = tx.Exec("update member set consent=null,agreed=null where id=$1 and registered is null", id); e != nil {
+				return e
+			}
 			return send("Регистрация отменена. Бронь по телефону 37-62-18.", object{"remove_keyboard": true})
 		}
 		if m.Text == "Согласен · "+version[:12] {
@@ -139,7 +142,7 @@ func (a *App) ServeUpdate(up *tbot.Update) error {
 		return send("Одноразовый код на 3 минуты для "+c.URL+"/app\n"+code+"\nНикому не сообщайте код.", nil)
 	}
 	if m.Text == "/stop" {
-		if _, e = tx.Exec("update member set marketing=false where id=$1", id); e != nil {
+		if _, e = tx.Exec("update member set marketing=false,announcements=false where id=$1", id); e != nil {
 			return e
 		}
 		return send("Уведомления об акциях отключены.", nil)
@@ -182,15 +185,21 @@ func (a *App) ServeUpdate(up *tbot.Update) error {
 		}
 		return send("Трек добавлен.", nil)
 	}
-	rows := [][]object{{appButton("Забронировать стол", c.URL+"/app#book"), appButton("Меню", c.URL+"/app#menu")}, {appButton("Музыка", c.URL+"/app#songs"), appButton("Мои визиты", c.URL+"/app#profile")}}
+	rows := [][]object{{appButton("Забронировать стол", c.URL+"/app?view=book"), appButton("Меню", c.URL+"/app?view=menu")}, {appButton("Музыка", c.URL+"/app?view=songs"), appButton("Мои визиты", c.URL+"/app?view=profile")}}
 	if role == "staff" || role == "admin" || role == "owner" {
 		rows = append(rows, []object{appButton("Смена", c.URL+"/staff")})
 	}
 	if role == "owner" || role == "dj" {
 		rows = append(rows, []object{appButton("DJ-пульт", c.URL+"/music")})
 	}
-	rows = append(rows, []object{button("Вход на компьютере")})
-	return send("Две комнаты · Чебоксары\nЧто планируем сегодня?\n/id — мой номер гостя · /stop — отписка · /revoke — отзыв согласия", keyboard(rows...))
+	// A reply-keyboard Web App has no signed initData. Only contact
+	// sharing uses that keyboard. Launch Mini Apps via inline buttons.
+	if !registered {
+		if e := job(tx, key+":registered", id, object{"text": "Регистрация завершена", "reply_markup": object{"remove_keyboard": true}}, time.Now()); e != nil {
+			return e
+		}
+	}
+	return send("Две комнаты · Чебоксары\nЧто планируем сегодня?\n/id — мой номер гостя · /login — вход с компьютера · /stop — отписка · /revoke — отзыв согласия", object{"inline_keyboard": rows})
 }
 
 func (a *App) background(ctx context.Context) {
@@ -230,8 +239,10 @@ func (a *App) schedule(now time.Time) error {
 	}
 	for _, q := range []string{
 		"delete from sessions where expires<now()",
+		"delete from oauth_requests where expires<now()",
+		"update jobs set state='review',body='{}' where state='sending' and claimed<now()-interval '5 minutes'",
 		"update bookings set status='missed' where status='booked' and ends<=now()",
-		`insert into jobs(key,recipient,body) select 'remind:'||b.id,uid,jsonb_build_object('text','Через час ждём вас в «Двух комнатах». Стол №'||desk) from bookings b where status='booked' and starts between now() and now()+interval '1 hour' and exists(select from member where id=b.uid and registered is not null) on conflict do nothing`,
+		`insert into jobs(key,recipient,body) select 'remind:'||b.id,uid,jsonb_build_object('text','Ждём вас в «Двух комнатах» в '||to_char(starts at time zone 'Europe/Moscow','HH24:MI')||'. Стол №'||desk) from bookings b where status='booked' and starts between now() and now()+interval '1 hour' and exists(select from member where id=b.uid and registered is not null) on conflict do nothing`,
 		`update jobs set state='cancelled' where state='pending' and key like 'promo:%' and not exists(select from member where id=recipient and marketing)`,
 	} {
 		if _, e = tx.Exec(q); e != nil {

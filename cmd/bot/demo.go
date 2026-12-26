@@ -57,6 +57,14 @@ func init() {
 	if e != nil {
 		log.Fatal(e)
 	}
+	// Execute local maintenance, never dispatch Telegram jobs.
+	go func() {
+		for range time.Tick(time.Minute) {
+			if e := a.schedule(time.Now()); e != nil {
+				log.Print("demo schedule failed")
+			}
+		}
+	}()
 	router := a.router()
 	log.Print("Демо · ", c.URL, "/app")
 	log.Fatal(http.ListenAndServe("127.0.0.1:12550", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
