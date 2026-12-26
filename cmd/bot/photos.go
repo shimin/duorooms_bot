@@ -54,7 +54,7 @@ func savePost(tx *sql.Tx, u User, b Action) error {
 		return problem("Нужна ссылка на Telegram или Instagram с https://")
 	}
 	b.Text = strings.TrimSpace(b.Text)
-	if len([]rune(caption(u.Name, b.Text, b.Link))) > 1024 {
+	if len([]rune(plainCaption(u.Name, b.Text))) > 1024 || len(b.Link) > 2048 {
 		return problem("Сократите текст или ссылку в анонсе")
 	}
 	var photo string
@@ -104,7 +104,7 @@ func (p photoRequest) MultipartForm() ([]byte, string, error) {
 	}
 	for k, v := range p.fields {
 		value := fmt.Sprint(v)
-		if k == "media" {
+		if k == "media" || k == "reply_markup" {
 			raw, err := json.Marshal(v)
 			if err != nil {
 				return nil, "", err
@@ -115,9 +115,9 @@ func (p photoRequest) MultipartForm() ([]byte, string, error) {
 			return nil, "", err
 		}
 	}
-	filename := "shift.jpg"
+	filename := "photo.jpg"
 	if http.DetectContentType(p.data) == "image/png" {
-		filename = "shift.png"
+		filename = "photo.png"
 	}
 	file, err := writer.CreateFormFile(name, filename)
 	if err != nil {
@@ -135,15 +135,28 @@ func (p photoRequest) MultipartForm() ([]byte, string, error) {
 func (a *App) sendTelegram(method string, msg object, res any) error {
 	photo, _ := msg["photo"].(string)
 	var data []byte
-	if strings.HasPrefix(photo, "local:") {
+	if page, ok := strings.CutPrefix(photo, "menu:"); ok {
+		var err error
+		data, err = files.ReadFile("menus/" + page + ".jpg")
+		if err != nil {
+			return err
+		}
+	} else if strings.HasPrefix(photo, "local:") {
 		if e := a.db.QueryRow("select data from shift_photos where ref=$1", photo).Scan(&data); e != nil {
 			return e
 		}
+	}
+	if data != nil {
 		delete(msg, "photo")
 		photo = "attach://image"
 	}
 	if method == "editMessageMedia" {
-		msg["media"] = object{"type": "photo", "media": photo, "caption": msg["caption"]}
+		media := object{"type": "photo", "media": photo, "caption": msg["caption"]}
+		if mode, ok := msg["parse_mode"]; ok {
+			media["parse_mode"] = mode
+			delete(msg, "parse_mode")
+		}
+		msg["media"] = media
 		delete(msg, "caption")
 		delete(msg, "photo")
 	}

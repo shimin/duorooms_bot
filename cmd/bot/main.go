@@ -25,7 +25,7 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-//go:embed schema.sql web/* dj/*
+//go:embed schema.sql web/* dj/* menus/*.jpg
 var files embed.FS
 var GitHash, BuildDate string
 
@@ -176,6 +176,11 @@ func (a *App) router() http.Handler {
 		w.Write(img)
 	})
 	m.HandleFunc("GET /readyz", a.readiness)
+	m.HandleFunc("GET /lounge.webp", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "image/webp")
+		w.Header().Set("Cache-Control", "public, max-age=3600")
+		http.ServeFileFS(w, r, files, "web/lounge.webp")
+	})
 	m.HandleFunc("GET /2k-dj.zip", djExtension)
 	m.HandleFunc("GET /build-info", func(w http.ResponseWriter, r *http.Request) {
 		reply(w, map[string]string{"git_hash": GitHash, "build_date": BuildDate})

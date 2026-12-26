@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html"
 	"log"
 	"net/http"
 	"regexp"
@@ -100,6 +101,9 @@ func (a *App) telegramMessage(updateID int64, m *tbot.Message, editID int64, des
 		return e
 	}
 	queue := func(body object) error {
+		if editID > 0 && body["photo"] != nil {
+			body["message_id"] = editID
+		}
 		if e := job(tx, key, id, body, time.Now()); e != nil {
 			return e
 		}
@@ -115,7 +119,7 @@ func (a *App) telegramMessage(updateID int64, m *tbot.Message, editID int64, des
 	c := a.cfg.Club
 	if m.Text == "/id" {
 		number := strconv.FormatInt(id, 10)
-		return queue(menuBody("<b>Номер гостя</b>\n\n<code>"+number+"</code>", inline([]object{{"text": "📋 Скопировать номер", "copy_text": object{"text": number}}})))
+		return queue(copyMenu("number", "Ваш номер гостя\n<code>"+number+"</code>", number, desk))
 	}
 	// Do not hold the venue lock while downloading Telegram audio. Its
 	// eventual insertion goes through perform(), which rechecks membership.
@@ -148,18 +152,21 @@ func (a *App) telegramMessage(updateID int64, m *tbot.Message, editID int64, des
 		}
 	}
 	if !registered {
-		if m.Text == "/help" && editID == 0 {
-			return queue(menuBody(helpText, inline([]object{actionButton("🪪 Мой номер", "menu:id"), actionButton("🏠 Меню", "menu:open")})))
+		if m.Text == "/help" {
+			return queue(menuBody("help", "Для брони подтвердите возраст и поделитесь своим номером телефона.", inline(
+				[]object{menuLink("🪪 Мой номер", "id", desk)},
+				[]object{menuLink("⬅️ К регистрации", "home", desk)},
+			)))
 		}
 		if !a.cfg.canRegister() {
 			msg := "Две комнаты · Чебоксары\n\nРегистрация пока закрыта.\n\n☎️ Бронь по телефону 37-62-18 · 18+"
 			if strings.TrimSpace(c.Policy) != "" {
-				msg += "\nПолитика — " + c.URL + "/policy"
+				msg += "\n<a href=\"" + html.EscapeString(c.URL) + "/policy\">Политика обработки данных</a>"
 			}
 			if strings.TrimSpace(c.Consent) != "" {
-				msg += "\nСогласие — " + c.URL + "/consent"
+				msg += "\n<a href=\"" + html.EscapeString(c.URL) + "/consent\">Согласие на обработку данных</a>"
 			}
-			return send(msg, object{"remove_keyboard": true})
+			return queue(object{"text": msg, "parse_mode": "HTML", "link_preview_options": object{"is_disabled": true}, "reply_markup": object{"remove_keyboard": true}})
 		}
 		version := a.cfg.documentVersion()
 		if m.Text == "Мне есть 18 лет" {
@@ -169,7 +176,7 @@ func (a *App) telegramMessage(updateID int64, m *tbot.Message, editID int64, des
 			}
 			return queue(a.consentPrompt(version))
 		}
-		if m.Text == "Отказаться" {
+		if m.Text == "Отказаться" || m.Text == "✖️ Отказаться" {
 			if _, e = tx.Exec("delete from registration_steps where uid=$1", id); e != nil {
 				return e
 			}
@@ -192,7 +199,10 @@ func (a *App) telegramMessage(updateID int64, m *tbot.Message, editID int64, des
 			if _, e = tx.Exec("insert into consent_log values($1,'age18-consent',$2,now())", id, version); e != nil {
 				return e
 			}
-			return send("Остался один шаг.\n\nПоделитесь своим номером телефона с помощью кнопки ниже.", keyboard([]object{{"text": "📱 Поделиться номером", "request_contact": true}}))
+			// Telegram only allows a contact request on a reply keyboard.
+			return queue(menuBody("phone", "Остался один шаг. Поделитесь своим номером телефона кнопкой ниже.",
+				keyboard([]object{primary(object{"text": "📱 Поделиться номером", "request_contact": true})},
+					[]object{{"text": "✖️ Отказаться"}})))
 		}
 		if m.Contact == nil || consent != version {
 			return queue(agePrompt())
@@ -211,7 +221,10 @@ func (a *App) telegramMessage(updateID int64, m *tbot.Message, editID int64, des
 	}
 	if v, ok := strings.CutPrefix(m.Text, "/start order_"); ok && (role == "staff" || role == "admin" || role == "owner") {
 		if n, err := strconv.ParseInt(v, 10, 64); err == nil && n > 0 {
-			return send(fmt.Sprintf("Заказ №%d", n), object{"inline_keyboard": [][]object{{appButton("🧾 Проверить заказ", fmt.Sprintf("%s/staff?order=%d", c.URL, n))}}})
+			return queue(menuBody("order", fmt.Sprintf("Заказ №%d\nПроверьте позиции и номер стола.", n), inline(
+				[]object{primary(appButton("🧾 Проверить заказ", fmt.Sprintf("%s/staff?order=%d", c.URL, n)))},
+				[]object{menuLink("🏠 Главное меню", "home", 0)},
+			)))
 		}
 	}
 	if m.Text == "/login" || m.Text == "Вход на компьютере" {
@@ -222,26 +235,39 @@ func (a *App) telegramMessage(updateID int64, m *tbot.Message, editID int64, des
 		if _, e = tx.Exec("insert into sessions values($1,$2,'code',now()+interval '3 minutes')", digest(code), id); e != nil {
 			return e
 		}
-		return queue(menuBody("<b>Вход с компьютера</b>\n\nОдноразовый код\n<code>"+code+"</code>\n\nДействует 3 минуты. Никому не сообщайте код.", inline([]object{{"text": "📋 Копировать", "copy_text": object{"text": code}}, {"text": "🌐 Войти", "url": c.URL + "/app"}})))
+		return queue(copyMenu("login", "<code>"+code+"</code> · 3 минуты\nВведите код в открытой вкладке на ПК. Никому его не сообщайте.", code, desk))
 	}
 	if m.Text == "/stop" {
 		if _, e = tx.Exec("update member set marketing=false,announcements=false where id=$1", id); e != nil {
 			return e
 		}
-		return send("Анонсы смен и уведомления об акциях отключены.", inline([]object{actionButton("🏠 Главное меню", "menu:home:0")}))
+		return queue(menuBody("profile", "Анонсы смен и уведомления об акциях отключены.", inline(
+			[]object{appButton("⚙️ Настроить подписки", c.URL+"/app?view=profile")},
+			[]object{menuLink("🏠 Главное меню", "home", 0)},
+		)))
 	}
-	if len(m.Photo) > 0 && role != "guest" {
+	if len(m.Photo) > 0 && (role == "staff" || role == "admin" || role == "owner") {
 		shiftID, _ := strconv.ParseInt(strings.TrimSpace(m.Caption), 10, 64)
 		res, e := tx.Exec("update shifts set photo=$1,custom_post=true,approved=false where id=$2 and worker=$3 and starts>now()", m.Photo[len(m.Photo)-1].FileID, shiftID, id)
 		if e != nil {
 			return e
 		}
+		text := "Добавьте фото к своей смене в графике."
 		if n, _ := res.RowsAffected(); n > 0 {
-			return send("Фото сохранено. Проверьте и подтвердите анонс в графике.", nil)
+			text = "Фото сохранено. Проверьте и подтвердите анонс в графике."
 		}
-		return send("В подписи к фото укажите номер своей будущей смены из графика.", nil)
+		return queue(menuBody("shift", text, inline(
+			[]object{primary(appButton("📅 График смен", c.URL+"/staff?view=shifts"))},
+			[]object{menuLink("🏠 Главное меню", "home", 0)},
+		)))
 	}
 	if m.Audio != nil || m.Document != nil {
+		music := func(text string) error {
+			return queue(menuBody("music", text, inline(
+				[]object{primary(appButton("🎵 Открыть очередь", c.URL+"/app?view=songs"))},
+				[]object{menuLink("🏠 Главное меню", "home", 0)},
+			)))
+		}
 		file, title := "", ""
 		if m.Audio != nil {
 			file, title = m.Audio.FileID, m.Audio.Title
@@ -249,24 +275,24 @@ func (a *App) telegramMessage(updateID int64, m *tbot.Message, editID int64, des
 			file, title = m.Document.FileID, m.Document.FileName
 		}
 		if m.Caption != "Разрешаю воспроизведение" {
-			return send("Для файла с правами на воспроизведение добавьте подпись «Разрешаю воспроизведение». До 50 МБ — через приложение.", nil)
+			return music("Добавьте подпись «Разрешаю воспроизведение» или загрузите свой MP3 до 50 МБ через приложение.")
 		}
 		if !a.canUpload(id) {
-			return send("Загрузка доступна во время визита. Проверьте очередь.", nil)
+			return music("Добавлять треки можно во время визита.")
 		}
 		link, err := a.tg.GetFileLink(&tbot.RequestGetFile{FileID: file})
 		if err != nil {
-			return send("Файл недоступен. Загрузите MP3 через приложение.", nil)
+			return music("Файл недоступен. Загрузите MP3 через приложение.")
 		}
 		resp, err := (&http.Client{Timeout: 30 * time.Second}).Get(link)
 		if err != nil {
-			return send("Попробуйте загрузку через приложение.", nil)
+			return music("Попробуйте загрузить MP3 через приложение.")
 		}
 		defer resp.Body.Close()
 		if resp.StatusCode != 200 || a.storeMP3(id, title, key, resp.Body) != nil {
-			return send("Не удалось добавить MP3. Проверьте файл и очередь.", nil)
+			return music("Не удалось добавить MP3. Проверьте файл и очередь.")
 		}
-		return send("Трек добавлен.", nil)
+		return music("Трек добавлен в очередь.")
 	}
 	if editID == 0 && m.Text != "/help" {
 		if err := tx.QueryRow("delete from table_hint where uid=$1 and expires>now() returning desk", id).Scan(&desk); err != nil && err != sql.ErrNoRows {
@@ -280,11 +306,7 @@ func (a *App) telegramMessage(updateID int64, m *tbot.Message, editID int64, des
 			return e
 		}
 	}
-	body := a.menuPage(role, desk, m.Text == "/help")
-	if editID > 0 {
-		body["message_id"] = editID
-	}
-	return queue(body)
+	return queue(a.menuPage(role, desk, m.Text == "/help"))
 }
 
 func (a *App) background(ctx context.Context) {
@@ -351,6 +373,7 @@ func (a *App) schedule(now time.Time) error {
 			return e
 		}
 	}
+	hall, _ := json.Marshal(notificationButtons(appButton("🛎️ Открыть зал", a.cfg.Club.URL+"/staff")))
 	if _, e = tx.Exec(`with due as (
     update bookings set retry_at=null where status='booked' and confirmed is null and retry_at<=now()
     returning id,desk,attempts
@@ -360,10 +383,9 @@ func (a *App) schedule(now time.Time) error {
    insert into jobs(key,recipient,body)
    select 'booking:'||b.id||':retry:'||b.attempts||':'||m.id,m.id,
    jsonb_build_object('text','☎️ Повторный звонок'||chr(10)||chr(10)||'Стол №'||b.desk||' · свяжитесь с гостем.',
-   'reply_markup',jsonb_build_object('inline_keyboard',jsonb_build_array(jsonb_build_array(
-   jsonb_build_object('text','🛎️ Открыть зал','web_app',jsonb_build_object('url',$1::text||'/staff'))))))
+   'reply_markup',$1::jsonb)
    from due b cross join member m where m.registered is not null and (m.id in (select worker from duty)
-   or (m.role in ('owner','admin') and not exists(select from duty d join member w on w.id=d.worker where w.registered is not null))) on conflict do nothing`, a.cfg.Club.URL); e != nil {
+   or (m.role in ('owner','admin') and not exists(select from duty d join member w on w.id=d.worker where w.registered is not null))) on conflict do nothing`, hall); e != nil {
 		return e
 	}
 	if e = a.posts(tx); e != nil {
@@ -379,6 +401,7 @@ func (a *App) schedule(now time.Time) error {
 }
 func (a *App) rollups(tx *sql.Tx, now time.Time) error {
 	d := now.In(a.loc).Add(-12 * time.Hour)
+	links, _ := json.Marshal(notificationButtons(appButton("📊 Открыть отчёты", a.cfg.Club.URL+"/staff?view=reports")))
 	for _, kind := range []string{"week", "month"} {
 		end := d.AddDate(0, 0, -((int(d.Weekday()) + 6) % 7))
 		start := end.AddDate(0, 0, -7)
@@ -394,7 +417,10 @@ func (a *App) rollups(tx *sql.Tx, now time.Time) error {
 		if e != nil {
 			return e
 		}
-		_, e = tx.Exec(`insert into jobs(key,recipient,body) select 'report:'||r.kind||r.first_day||':'||m.id,m.id,jsonb_build_object('text','Готов отчёт за период '||r.first_day||' — '||r.last_day||'. Откройте раздел «Отчёты».') from reports r,member m where m.registered is not null and role in ('admin','owner') and r.kind=$1 and r.first_day=$2 on conflict do nothing`, kind, f)
+		_, e = tx.Exec(`insert into jobs(key,recipient,body)
+ select 'report:'||r.kind||r.first_day||':'||m.id,m.id,
+ jsonb_build_object('text','📊 Готов отчёт за '||to_char(r.first_day,'DD.MM.YYYY')||' — '||to_char(r.last_day,'DD.MM.YYYY'),'reply_markup',$3::jsonb)
+ from reports r,member m where m.registered is not null and role in ('admin','owner') and r.kind=$1 and r.first_day=$2 on conflict do nothing`, kind, f, links)
 		if e != nil {
 			return e
 		}
@@ -462,7 +488,7 @@ func (a *App) posts(tx *sql.Tx) error {
 	if e != nil {
 		return e
 	}
-	body, _ := json.Marshal(object{"chat_id": "@komnatyroom", "caption": caption(post.Author, post.Intro, post.Link), "photo": post.Photo})
+	body, _ := json.Marshal(object{"chat_id": "@komnatyroom", "caption": caption(post.Author, post.Intro, post.Link), "parse_mode": "HTML", "photo": post.Photo})
 	_, e = tx.Exec(`insert into jobs(key,recipient,body,fingerprint)
  select 'post:'||$1::text||':'||r.id,r.id,$2::jsonb,$3 from (
  select id from member where announcements and registered is not null

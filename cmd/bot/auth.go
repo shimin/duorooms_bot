@@ -126,7 +126,7 @@ func (a *App) login(w http.ResponseWriter, r *http.Request) {
 	tok := secret()
 	var n int
 	if uid <= 0 || a.db.QueryRow("insert into sessions select $1,id,'web',now()+interval '12 hours' from member where id=$2 and registered is not null for share returning 1", digest(tok), uid).Scan(&n) != nil {
-		http.Error(w, "Откройте /start в боте и завершите регистрацию", 401)
+		http.Error(w, "Откройте бота и завершите регистрацию или запросите новый код входа", 401)
 		return
 	}
 	http.SetCookie(w, &http.Cookie{Name: "__Host-club", Value: tok, Path: "/", HttpOnly: true, Secure: true, SameSite: http.SameSiteLaxMode, MaxAge: 43200})

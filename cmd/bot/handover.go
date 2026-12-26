@@ -68,7 +68,10 @@ func (a *App) handover(tx *sql.Tx, u User, b Action, shift int64) error {
 			return staleRoster
 		}
 		return job(tx, fmt.Sprintf("handover:%d", id), b.UID, object{"text": "🛎️ Передача смены\n\nВам предлагают принять текущую смену. Проверьте зал и открытые счета.",
-			"reply_markup": object{"inline_keyboard": [][]object{{appButton("📅 Открыть график", a.cfg.Club.URL+"/staff?view=shifts")}}}}, time.Now())
+			"reply_markup": inline(
+				[]object{primary(appButton("📅 График смен", a.cfg.Club.URL+"/staff?view=shifts"))},
+				[]object{appButton("🛎️ Открыть зал", a.cfg.Club.URL+"/staff")},
+			)}, time.Now())
 	}
 	var outgoing, incoming int64
 	if err := tx.QueryRow(`select coalesce(h.outgoing,0),h.incoming from handovers h join shifts s on s.id=h.shift_id

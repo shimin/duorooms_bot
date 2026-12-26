@@ -31,23 +31,27 @@ func (a *App) serviceTask(tx *sql.Tx, worker int64, key, text string, buttons []
 		return err
 	}
 	hall := appButton("🛎️ Открыть зал", a.cfg.Club.URL+"/staff")
-	buttons = append(buttons, hall)
-	if len(buttons)%2 != 0 {
-		buttons = append(buttons, actionButton("🏠 Меню", "menu:open"))
-	}
-	var kb [][]object
-	for i := 0; i < len(buttons); i += 2 {
-		kb = append(kb, buttons[i:i+2])
+	var kb object
+	if len(buttons) == 0 {
+		kb = notificationButtons(hall)
+	} else {
+		kb = inline(buttons, []object{hall, actionButton("🏠 Главное меню", "menu:open")})
 	}
 	for _, id := range recipients {
-		if err = job(tx, fmt.Sprintf("%s:%d", key, id), id, object{"text": text, "reply_markup": object{"inline_keyboard": kb}}, time.Now()); err != nil {
+		if err = job(tx, fmt.Sprintf("%s:%d", key, id), id, object{"text": text, "reply_markup": kb}, time.Now()); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 func callback(title, op string, id int64) object {
-	return object{"text": title, "callback_data": fmt.Sprintf("%s:%d", op, id)}
+	button := actionButton(title, fmt.Sprintf("%s:%d", op, id))
+	if op == "seatNo" {
+		button["style"] = "danger"
+	} else {
+		button["style"] = "success"
+	}
+	return button
 }
 func (a *App) bookingDecision(tx *sql.Tx, b Action) error {
 	var uid int64
@@ -62,7 +66,8 @@ func (a *App) bookingDecision(tx *sql.Tx, b Action) error {
 	if b.PS {
 		msg = "Бронь подтверждена!"
 	}
-	return job(tx, fmt.Sprintf("booking-decision:%d", b.ID), uid, object{"text": fmt.Sprintf("%s\n\n🪑 Стол №%d\n📅 %s", msg, desk, start.In(a.loc).Format("02.01 в 15:04"))}, time.Now())
+	return job(tx, fmt.Sprintf("booking-decision:%d", b.ID), uid, object{"text": fmt.Sprintf("%s\n\n🪑 Стол №%d\n📅 %s", msg, desk, start.In(a.loc).Format("02.01 в 15:04")),
+		"reply_markup": notificationButtons(appButton("🛋️ Мои брони", a.cfg.Club.URL+"/app?view=book"))}, time.Now())
 }
 
 func (a *App) requestSeat(tx *sql.Tx, u User, b Action, worker int64) error {
@@ -127,7 +132,7 @@ func (a *App) seat(tx *sql.Tx, b Action) error {
 		return nil
 	}
 	return job(tx, fmt.Sprintf("seat-result:%d", req), b.UID, object{"text": fmt.Sprintf("🪑 Стол №%d · вы на месте\n\nМожно заказывать.", b.Desk),
-		"reply_markup": object{"inline_keyboard": [][]object{{appButton("🍵 Меню", a.cfg.Club.URL+"/app?view=menu")}}}}, time.Now())
+		"reply_markup": inline([]object{primary(appButton("🍵 Меню", a.cfg.Club.URL+"/app?view=menu"))}, []object{appButton("🎵 Музыка", a.cfg.Club.URL+"/app?view=songs")})}, time.Now())
 }
 
 type OrderItem struct {

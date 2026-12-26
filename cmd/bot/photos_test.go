@@ -17,6 +17,18 @@ import (
 	"github.com/shimin/tbot"
 )
 
+func TestAnnouncementLink(t *testing.T) {
+	text := caption("M & M <3", "Привет <b>☀️</b>", "https://t.me/person?a=1&b=2")
+	if !strings.HasPrefix(text, "Привет &lt;b&gt;☀️&lt;/b&gt;") ||
+		!strings.Contains(text, `<a href="https://t.me/person?a=1&amp;b=2">M &amp; M &lt;3</a>`) ||
+		strings.Count(text, "https://") != 1 {
+		t.Fatal(text)
+	}
+	if strings.Contains(caption("Ира", "Смена", "https://example.test/"), "href") {
+		t.Fatal("invalid link")
+	}
+}
+
 func TestShiftPhotoAndReuse(t *testing.T) {
 	a := testApp(t)
 	_, err := a.db.Exec(`update shifts set worker=4 where id in (7,8,9,10);
@@ -84,7 +96,7 @@ func TestShiftPhotoAndReuse(t *testing.T) {
 	check(t, a.schedule(time.Now()))
 	var photo, caption string
 	check(t, a.db.QueryRow(`select body->>'photo',body->>'caption' from jobs where key='post:8:2' and state='pending'`).Scan(&photo, &caption))
-	if !strings.HasPrefix(photo, "local:4:") || !strings.Contains(caption, "Смена ☀️") || !strings.Contains(caption, "https://t.me/test") {
+	if !strings.HasPrefix(photo, "local:4:") || !strings.Contains(caption, "Смена ☀️") || !strings.Contains(caption, `<a href="https://t.me/test">`) {
 		t.Fatal("wrong scheduled announcement")
 	}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -95,10 +107,10 @@ func TestShiftPhotoAndReuse(t *testing.T) {
 		if r.URL.Path == "/bottest/editMessageMedia" {
 			field = "image"
 			var media map[string]string
-			if json.Unmarshal([]byte(r.FormValue("media")), &media) != nil || media["media"] != "attach://image" || media["caption"] != caption || r.FormValue("message_id") != "123" {
+			if json.Unmarshal([]byte(r.FormValue("media")), &media) != nil || media["media"] != "attach://image" || media["caption"] != caption || media["parse_mode"] != "HTML" || r.FormValue("message_id") != "123" {
 				t.Error("missing attachment")
 			}
-		} else if r.URL.Path != "/bottest/sendPhoto" || r.FormValue("caption") != caption {
+		} else if r.URL.Path != "/bottest/sendPhoto" || r.FormValue("caption") != caption || r.FormValue("parse_mode") != "HTML" {
 			t.Error("initial post")
 		}
 		f, _, err := r.FormFile(field)
@@ -117,8 +129,8 @@ func TestShiftPhotoAndReuse(t *testing.T) {
 	a.tg, err = tbot.NewClient().WithEndPoint(srv.URL).WithAccessToken("test").Build()
 	check(t, err)
 	defer a.tg.Stop()
-	check(t, a.sendTelegram("sendPhoto", object{"chat_id": 2, "caption": caption, "photo": photo}, nil))
-	check(t, a.sendTelegram("editMessageMedia", object{"chat_id": 2, "caption": caption, "photo": photo, "message_id": 123}, nil))
+	check(t, a.sendTelegram("sendPhoto", object{"chat_id": 2, "caption": caption, "parse_mode": "HTML", "photo": photo}, nil))
+	check(t, a.sendTelegram("editMessageMedia", object{"chat_id": 2, "caption": caption, "parse_mode": "HTML", "photo": photo, "message_id": 123}, nil))
 	check(t, a.perform(1, Action{Op: "schedule", ID: 8, UID: 1, Key: "reassign"}))
 	if preview(4, 8).Code != 404 || preview(1, 8).Code != 404 {
 		t.Fatal("stale photo after reassignment")

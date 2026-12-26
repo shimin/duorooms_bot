@@ -143,43 +143,18 @@ footer {
   border-radius: 32px;
 }
 .art {
-  background: linear-gradient(145deg, #793d36, #ed795d 70%, #ffc77a);
-  isolation: isolate;
+  background: #020b1e;
   min-height: 570px;
 }
-.orb,
-.arch,
+.art::before {
+  content: '';
+  position: absolute;
+  inset: 0 -4% 0 4%;
+  background: url('/lounge.webp') 72% center / cover no-repeat;
+  mask-image: linear-gradient(to right, transparent, black 14%);
+}
 .hero-copy {
   position: absolute;
-}
-.orb {
-  border-radius: 50%;
-  width: 43%;
-  aspect-ratio: 1;
-  right: 11%;
-  top: 9%;
-  background: radial-gradient(ellipse at 42% 34%, #ffefb6, #ffb060 80%);
-}
-.arch {
-  bottom: 0;
-  border-radius: 400px 400px 0 0;
-  width: 58%;
-}
-.one {
-  height: 81%;
-  left: -2%;
-  background: repeating-radial-gradient(
-    ellipse at 48% 96%,
-    #1f2823 0 12px,
-    #39443a 13px 14px
-  );
-}
-.two {
-  height: 60%;
-  right: -2%;
-  background: linear-gradient(135deg, #364438, #141614 70%);
-}
-.hero-copy {
   bottom: 8%;
   left: 7%;
 }
@@ -987,17 +962,23 @@ details[id^='batch-'] {
 .art .eyebrow {
   text-transform: none;
 }
-.lounge {
-  position: absolute;
-  width: 43%;
-  top: 0;
-  right: 2%;
-  height: 78%;
+@media (max-width: 399px) {
+  .art::before {
+    inset-inline: 7% -7%;
+  }
 }
-@media (max-width: 760px) {
-  .lounge {
-    height: 68%;
-    right: 0;
+@media (min-width: 400px) and (max-width: 760px) {
+  .art::before {
+    inset-inline: auto 0;
+    width: 350px;
+    mask-image: linear-gradient(to right, transparent, black 22%);
+  }
+}
+@media (min-width: 761px) and (max-width: 860px) {
+  .art::before {
+    inset: 9% -3% 0 3%;
+    background-position: 66% center;
+    mask-image: linear-gradient(transparent, black 12%);
   }
 }
 .document {

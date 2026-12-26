@@ -110,7 +110,7 @@ async function request(url, body, headers = {}, keepalive = false) {
     e.code = response.status
     if (e.code === 401 && S)
       clearSession(
-        'Сеанс завершён. Откройте /start в боте для входа или повторной регистрации.',
+        'Сеанс завершён. Откройте бота для повторного входа.',
       )
     throw e
   }
@@ -175,9 +175,9 @@ function login(message = '') {
   view.innerHTML = card(
     'Вход через Telegram',
     (message ? text(esc(message)) : '') +
-      text('Отправьте боту /login. Одноразовый код действует три минуты.') +
+      text('В боте выберите «Помощь» → «Вход с ПК». Введите код здесь в течение трёх минут.') +
       form('login', field('Код', 'code', 'password'), 'Войти') +
-      '<p><a href="__BOT__">Открыть бота ↗</a></p>',
+      '<p><a href="__BOT__" target="_blank" rel="noopener noreferrer">Открыть бота ↗</a></p>',
     'login',
   )
 }
@@ -2317,7 +2317,7 @@ async function run(b) {
       if (b.op === 'logout') return clearSession()
       if (b.op === 'withdraw')
         return clearSession(
-          'Членство остановлено. Для повторной регистрации отправьте /start в боте.',
+          'Членство остановлено. Чтобы зарегистрироваться заново, откройте бота.',
         )
       reschedule = 0
       if (b.op === 'publishDemo')

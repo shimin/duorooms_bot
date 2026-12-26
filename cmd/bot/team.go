@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"html"
 	"net/url"
 	"strings"
 	"time"
@@ -223,10 +224,13 @@ func job(tx *sql.Tx, key string, to int64, body any, due time.Time) error {
 	_, e = tx.Exec("insert into jobs(key,recipient,body,due) values($1,$2,$3,$4) on conflict do nothing", key, to, data, due)
 	return e
 }
+func plainCaption(name, intro string) string {
+	return intro + "\n\n" + strings.TrimSpace(name) + "\nБронь: 37-62-18\nСтрого 18+"
+}
 func caption(name, intro, link string) string {
-	name = strings.TrimSpace(name)
-	if link != "" {
-		name += " (" + link + ")"
+	name = html.EscapeString(strings.TrimSpace(name))
+	if name != "" && link != "" && validLink(link) {
+		name = `<a href="` + html.EscapeString(link) + `">` + name + `</a>`
 	}
-	return intro + "\n\n" + name + "\nБронь: 37-62-18\nСтрого 18+"
+	return plainCaption(name, html.EscapeString(intro))
 }
