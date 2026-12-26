@@ -16,6 +16,7 @@ type ShiftPick struct {
 }
 
 type Action struct {
+	Lines                                            []OrderItem `json:",omitempty"`
 	Shifts                                           []ShiftPick `json:",omitempty"`
 	picture                                          []byte
 	Op, Key, Text, Value, Date, End, Tea, Link, File string
@@ -119,7 +120,7 @@ func (a *App) perform(uid int64, b Action) error {
 		return e
 	}
 	// Let the evening cashier finish open bills after closing time.
-	if shift == 0 && (b.Op == "pay" || b.Op == "advance" || b.Op == "reject") {
+	if shift == 0 && (b.Op == "pay" || b.Op == "acceptBatch" || b.Op == "advance" || b.Op == "reject") {
 		e = tx.QueryRow("select id,coalesce(worker,0) from shifts where slot=2 and ends<=now() and ends>now()-interval '6 hours' and closed is null order by ends desc limit 1").Scan(&shift, &worker)
 		if e != nil {
 			return denied
@@ -144,63 +145,63 @@ func (a *App) apply(tx *sql.Tx, u User, b Action, now time.Time, shift, worker i
 				return e
 			}
 		}
-		e = exec(tx, `insert into bookings(uid,desk,guests,starts,ends)
+		var booking int64
+		e = tx.QueryRow(`insert into bookings(uid,desk,guests,starts,ends)
  select $1,d.id,$2,$3,$4 from desks d where id=$5 and active and seats>=$2 and ps=$6
  and exists(select from shifts s join shifts t using(day) where s.slot=1 and t.slot=2 and $3>=s.starts and $4<=t.ends and t.closed is null)
- and not exists(select from bookings where (desk=d.id or uid=$1) and status in ('booked','seated') and starts<$4 and ends>$3)`, u.ID, b.Seats, start, end, b.Desk, b.PS)
-		if e == denied {
+ and not exists(select from bookings where (desk=d.id or uid=$1) and status in ('booked','seated') and starts<$4 and ends>$3) returning id`, u.ID, b.Seats, start, end, b.Desk, b.PS).Scan(&booking)
+		if e == sql.ErrNoRows {
 			return problem("Нет подходящего свободного стола в это время. Проверьте вместимость, PS и часы работы")
 		}
-		return e
+		if e != nil {
+			return e
+		}
+		if worker == 0 {
+			if err := tx.QueryRow("select coalesce((select worker from shifts where starts<=$1 and ends>$1 limit 1),0)", start).Scan(&worker); err != nil {
+				return err
+			}
+		}
+		return a.serviceTask(tx, worker, fmt.Sprintf("booking:%d", booking), fmt.Sprintf("Заявка на бронь · стол №%d · %s · гостей %d. Свяжитесь с гостем и подтвердите бронь в зале.", b.Desk, start.Format("02.01 15:04"), b.Seats), nil)
+	case "bookingDecision":
+		if !u.manager() && !onDuty {
+			return denied
+		}
+		return a.bookingDecision(tx, b)
 	case "cancel":
 		return exec(tx, "update bookings set status='cancelled' where id=$1 and status='booked' and (uid=$2 or $3)", b.ID, u.ID, u.manager())
 	case "announcements":
 		return exec(tx, "update member set announcements=$1 where id=$2", b.PS, u.ID)
 	case "subscribe":
 		return exec(tx, "update member set marketing=$1 where id=$2", b.PS, u.ID)
-	case "order":
+	case "order", "cart":
+		return a.place(tx, u, b, now, shift, worker)
+	case "acceptBatch":
+		if !onDuty {
+			return denied
+		}
+		return exec(tx, "update orders set state='accepted',worker=$2 where id in(select line from order_batch where batch=$1) and state='new'", b.ID, u.ID)
+	case "requestSeat":
 		if shift == 0 {
 			return problem("Смена закрыта")
 		}
-		if b.Value == "hookah" {
-			u.Tea = 0
-			b.Tea = ""
-		} else if b.Tea != "black" && b.Tea != "green" {
-			return denied
-		}
-		if b.Value == "tea" {
-			u.Hookah = 0
-		}
-		e := exec(tx, `insert into orders(visit,shift_id,item,tea,hookah_price,tea_price,tier,promo)
- select id,$1,$2,$3,$4,$5,$6,$7 from visits where uid=$8 and ended is null`, shift, b.Value, b.Tea, u.Hookah, u.Tea, u.Tier, now.Hour() >= 12 && now.Hour() < 18, u.ID)
-		if e == denied {
-			return problem("Заказ доступен после посадки. Обратитесь к сотруднику")
-		}
-		return e
+		return a.requestSeat(tx, u, b, worker)
+	case "cancelSeat":
+		return exec(tx, "delete from seating where uid=$1 and id=$2", u.ID, b.ID)
 	case "desk":
 		if !u.manager() {
 			return denied
 		}
 		return exec(tx, "insert into desks(id,seats,ps) values($1,$2,$3) on conflict(id) do update set seats=$2,ps=$3,active=true", b.Desk, b.Seats, b.PS)
-	case "seat":
+	case "seat", "seatOK", "seatNo":
 		if !onDuty {
 			return denied
 		}
-		if b.ID > 0 {
-			if e := tx.QueryRow(`update bookings set status='seated' where id=$1 and status='booked' and starts<=now()+interval '15 minutes' and ends>now() returning uid,desk`, b.ID).Scan(&b.UID, &b.Desk); e != nil {
-				return e
-			}
-		}
-		return exec(tx, `insert into visits(uid,desk,booking) select m.id,d.id,nullif($3::bigint,0) from member m,desks d
- where m.id=$1 and m.registered is not null and d.id=$2 and d.active
- and (select count(*) from visits where desk=d.id and ended is null)<d.seats
- and not exists(select from visits where desk=d.id and ended is null and booking is distinct from nullif($3::bigint,0) and $3>0)
- and not exists(select from bookings where desk=d.id and status='booked' and starts<=now() and ends>now())`, b.UID, b.Desk, b.ID)
+		return a.seat(tx, b)
 	case "move":
 		if !onDuty {
 			return denied
 		}
-		return exec(tx, `update visits set desk=$2 where id=$1 and ended is null and exists(select from desks where id=$2 and active and seats>(select count(*) from visits where desk=$2 and ended is null)) and not exists(select from bookings where desk=$2 and status='booked' and starts<=now() and ends>now())`, b.ID, b.Desk)
+		return exec(tx, `update visits set desk=$2 where id=$1 and party is null and ended is null and exists(select from desks where id=$2 and active and seats>(select count(*) from visits where desk=$2 and ended is null)) and not exists(select from bookings where desk=$2 and status='booked' and starts<=now() and ends>now())`, b.ID, b.Desk)
 	case "advance":
 		if !onDuty {
 			return denied
@@ -216,11 +217,35 @@ func (a *App) apply(tx *sql.Tx, u User, b Action, now time.Time, shift, worker i
 		if !onDuty {
 			return denied
 		}
-		if e := exec(tx, `update visits v set ended=now(),paid_shift=$2,payment=$3,cashier=$4,paid=(select coalesce(sum(total),0) from priced where visit=v.id)
- where v.id=$1 and ended is null and not exists(select from orders where visit=v.id and state not in ('served','cancelled'))`, b.ID, shift, b.Value, u.ID); e != nil {
+		if b.Qty == 0 {
+			b.Qty = 1
+		}
+		if b.Qty < 1 || b.Qty > 100 {
+			return denied
+		}
+		var count int
+		var total int64
+		if err := tx.QueryRow(`select count(*),coalesce(sum((select sum(total) from priced where visit=v.id)),0)
+ from visits v where v.ended is null and (v.id=$1 or v.party=$1)
+ and not exists(select from orders o join visits g on g.id=o.visit where (g.id=$1 or g.party=$1)
+ and o.state not in ('served','cancelled'))`, b.ID).Scan(&count, &total); err != nil {
+			return err
+		}
+		if count == 0 {
+			return problem("Сначала подайте или отмените оставшиеся позиции")
+		}
+		if b.Amount != nil && int64(*b.Amount) != total {
+			return problem("Сумма изменилась. Проверьте счёт ещё раз")
+		}
+		if count > 1 && b.Amount == nil {
+			return denied
+		}
+		if e := exec(tx, `update visits v set ended=now(),paid_shift=$2,payment=$3,cashier=$4,parts=$5,
+ paid=(select coalesce(sum(total),0) from priced where visit=v.id)
+ where (v.id=$1 or v.party=$1) and ended is null and (v.party is null or v.party=$1)`, b.ID, shift, b.Value, u.ID, b.Qty); e != nil {
 			return e
 		}
-		_, e := tx.Exec("update bookings set status='finished' where id=(select booking from visits where id=$1)", b.ID)
+		_, e := tx.Exec("update bookings set status='finished' where id in(select booking from visits where id=$1 or party=$1)", b.ID)
 		return e
 	case "link", "track", "like", "play", "skip", "raise", "mode", "dismiss":
 		return a.music(tx, u, b, shift)

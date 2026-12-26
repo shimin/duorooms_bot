@@ -47,6 +47,22 @@ func (a *App) ServeUpdate(up *tbot.Update) error {
 		if q.From == nil || q.Message == nil || q.Message.Chat == nil || q.Message.Chat.Type != tbot.ChatTypePrivate || q.Message.Chat.ID != q.From.ID {
 			return nil
 		}
+		if op, raw, ok := strings.Cut(q.Data, ":"); ok && (op == "seatOK" || op == "seatNo" || op == "acceptBatch") {
+			id, err := strconv.ParseInt(raw, 10, 64)
+			if err != nil || id <= 0 {
+				return nil
+			}
+			msg := map[string]string{"seatOK": "Посадка подтверждена", "seatNo": "Заявка отклонена", "acceptBatch": "Заказ принят"}[op]
+			if e := a.perform(q.From.ID, Action{Op: op, ID: id, Key: fmt.Sprintf("tg-service-%d", up.ID)}); e != nil {
+				msg = "Заявка уже обработана или недоступна. Проверьте зал."
+			}
+			if a.tg != nil {
+				if err := a.tg.Do("answerCallbackQuery", object{"callback_query_id": q.ID, "text": msg}, nil); err != nil {
+					a.OnTBotError(err)
+				}
+			}
+			return nil
+		}
 		var id, rev int64
 		if n, e := fmt.Sscanf(q.Data, "assignment:%d:%d", &id, &rev); e != nil || n != 2 || q.Data != fmt.Sprintf("assignment:%d:%d", id, rev) {
 			return nil
@@ -98,6 +114,9 @@ func (a *App) ServeUpdate(up *tbot.Update) error {
 	if e != nil && e != sql.ErrNoRows {
 		return e
 	}
+	if a.tg != nil && !a.publicReady() && m.Text != "/revoke" && m.Text != "Отозвать согласие" && m.Text != "/stop" {
+		return send("2K семья · Чебоксары\nБот на связи. Вход в приложение откроется после настройки защищённого соединения. Попробуйте /start позже. Бронь по телефону 37-62-18 · 18+.", nil)
+	}
 	if m.Text == "/revoke" || m.Text == "Отозвать согласие" {
 		if _, e = tx.Exec("update member set phone=null,registered=null,consent=null,agreed=null,marketing=false,announcements=false,name='Гость' where id=$1", id); e != nil {
 			return e
@@ -109,6 +128,13 @@ func (a *App) ServeUpdate(up *tbot.Update) error {
 			return e
 		}
 		return send("Согласие отозвано. Телефон удалён, рассылка отключена. Для регистрации — /start.", object{"remove_keyboard": true})
+	}
+	if v, ok := strings.CutPrefix(m.Text, "/start table_"); ok && (registered || c.Consent != "" && c.Policy != "") {
+		if n, err := strconv.Atoi(v); err == nil && n >= 1 && n <= 11 {
+			if _, err = tx.Exec("insert into table_hint values($1,$2,now()+interval '30 minutes') on conflict(uid) do update set desk=$2,expires=excluded.expires", id, n); err != nil {
+				return err
+			}
+		}
 	}
 	if !registered {
 		if c.Consent == "" || c.Policy == "" {
@@ -149,6 +175,11 @@ func (a *App) ServeUpdate(up *tbot.Update) error {
 		}
 		if n, _ := res.RowsAffected(); n == 0 {
 			return send("Номер уже привязан. Обратитесь к администратору.", nil)
+		}
+	}
+	if v, ok := strings.CutPrefix(m.Text, "/start order_"); ok && (role == "staff" || role == "admin" || role == "owner") {
+		if n, err := strconv.ParseInt(v, 10, 64); err == nil && n > 0 {
+			return send(fmt.Sprintf("Заказ №%d", n), object{"inline_keyboard": [][]object{{appButton("Проверить заказ", fmt.Sprintf("%s/staff?order=%d", c.URL, n))}}})
 		}
 	}
 	if m.Text == "/login" || m.Text == "Вход на компьютере" {
@@ -207,6 +238,12 @@ func (a *App) ServeUpdate(up *tbot.Update) error {
 	}
 	rows := [][]object{{appButton("Забронировать стол", c.URL+"/app?view=book"), appButton("Меню", c.URL+"/app?view=menu")}, {appButton("Музыка", c.URL+"/app?view=songs"), appButton("Мои визиты", c.URL+"/app?view=profile")}}
 	rows = append(rows, []object{appButton("График смен", c.URL+"/app?view=shifts")})
+	var desk int
+	if err := tx.QueryRow("delete from table_hint where uid=$1 and expires>now() returning desk", id).Scan(&desk); err == nil {
+		rows = append([][]object{{appButton(fmt.Sprintf("Я за столом №%d", desk), fmt.Sprintf("%s/app?table=%d&view=menu", c.URL, desk))}}, rows...)
+	} else if err != sql.ErrNoRows {
+		return err
+	}
 	if role == "staff" || role == "admin" || role == "owner" {
 		rows = append(rows, []object{appButton("Смена", c.URL+"/staff")})
 	}
@@ -260,6 +297,8 @@ func (a *App) schedule(now time.Time) error {
 	}
 	for _, q := range []string{
 		"delete from sessions where expires<now()",
+		"delete from seating where expires<=now()",
+		"delete from table_hint where expires<=now()",
 		`update jobs j set state='cancelled' where state='pending' and key like 'assignment:%' and not exists(
           select from shifts s join member m on m.id=s.worker where s.id=split_part(j.key,':',2)::bigint and s.revision=split_part(j.key,':',3)::bigint
           and s.worker=j.recipient and starts>now() and s.confirmed_at is null and m.registered is not null and not m.paused)`,
@@ -271,7 +310,7 @@ func (a *App) schedule(now time.Time) error {
           and not exists(select from jobs j where j.state in ('sending','pending') and j.body->>'photo'=p.ref)`,
 		"update jobs set state='review',body='{}' where state='sending' and claimed<now()-interval '5 minutes'",
 		"update bookings set status='missed' where status='booked' and ends<=now()",
-		`insert into jobs(key,recipient,body) select 'remind:'||b.id,uid,jsonb_build_object('text','Ждём вас в «Двух комнатах» в '||to_char(starts at time zone 'Europe/Moscow','HH24:MI')||'. Стол №'||desk) from bookings b where status='booked' and starts between now() and now()+interval '1 hour' and exists(select from member where id=b.uid and registered is not null) on conflict do nothing`,
+		`insert into jobs(key,recipient,body) select 'remind:'||b.id,uid,jsonb_build_object('text','Ждём вас в «Двух комнатах» в '||to_char(starts at time zone 'Europe/Moscow','HH24:MI')||'. Стол №'||desk) from bookings b where status='booked' and confirmed is not null and starts between now() and now()+interval '1 hour' and exists(select from member where id=b.uid and registered is not null) on conflict do nothing`,
 		`update jobs set state='cancelled' where state='pending' and key like 'promo:%' and not exists(select from member where id=recipient and marketing)`,
 	} {
 		if _, e = tx.Exec(q); e != nil {

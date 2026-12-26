@@ -13,6 +13,7 @@ import (
 	"os/signal"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 	_ "time/tzdata"
@@ -46,12 +47,14 @@ type Config struct {
 	}
 }
 type App struct {
-	demo  bool
-	cfg   Config
-	loc   *time.Location
-	db    *sql.DB
-	tg    *tbot.Client
-	media string
+	publicUntil atomic.Int64
+	pollUntil   atomic.Int64
+	demo        bool
+	cfg         Config
+	loc         *time.Location
+	db          *sql.DB
+	tg          *tbot.Client
+	media       string
 }
 
 func openDB(dsn string) (*sql.DB, error) {
@@ -85,7 +88,7 @@ func (a *App) init() error {
 		}
 		if n, _ := r.RowsAffected(); n == 1 {
 			for _, id := range a.cfg.Club.Owners {
-				if _, e = tx.Exec("insert into member(id,name,role) values($1,'Хозяин','owner') on conflict(id) do update set role='owner'", id); e != nil {
+				if _, e = tx.Exec("insert into member(id,name,role,registered) values($1,'Хозяин','owner',now()) on conflict(id) do update set role='owner',registered=coalesce(member.registered,now())", id); e != nil {
 					return e
 				}
 			}
@@ -124,7 +127,7 @@ func main() {
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
 	defer cancel()
-	a.tg, e = tbot.NewClient().WithAccessToken(c.Bot.Token).WithHTTPClient(&http.Client{Timeout: 45 * time.Second}).Build()
+	a.tg, e = tbot.NewClient().WithAccessToken(c.Bot.Token).WithHTTPClient(&http.Client{Timeout: 45 * time.Second, Transport: pollTransport{a}}).Build()
 	if e != nil {
 		log.Fatal("Telegram config")
 	}
@@ -142,6 +145,7 @@ func main() {
 	defer a.tg.Stop()
 	defer poll.Stop()
 	go a.background(ctx)
+	go a.checkPublicSite(ctx)
 	srv := &http.Server{Addr: "127.0.0.1:12050", Handler: a.router(), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 3 * time.Minute, IdleTimeout: 60 * time.Second}
 	go func() {
 		<-ctx.Done()
@@ -170,6 +174,7 @@ func (a *App) router() http.Handler {
 		w.Header().Set("Content-Type", "image/png")
 		w.Write(img)
 	})
+	m.HandleFunc("GET /readyz", a.readiness)
 	m.HandleFunc("GET /build-info", func(w http.ResponseWriter, r *http.Request) {
 		reply(w, map[string]string{"git_hash": GitHash, "build_date": BuildDate})
 	})
@@ -201,6 +206,9 @@ func (a *App) router() http.Handler {
 				name = "panel.html"
 			}
 			data, _ := files.ReadFile("web/" + name)
+			if name == "index.html" && (a.cfg.Club.Policy == "" || a.cfg.Club.Consent == "") {
+				data = []byte(strings.ReplaceAll(string(data), `<a href="/policy">Политика</a> · <a href="/consent">Согласие</a>`, "Тестовый доступ · без сбора телефонов"))
+			}
 			if name == "club.js" {
 				data = []byte(strings.ReplaceAll(string(data), "__BOT__", target))
 			}
@@ -232,6 +240,8 @@ func (a *App) router() http.Handler {
 	}))
 	m.HandleFunc("POST /api/login", a.login)
 	m.HandleFunc("GET /api/state", a.auth(a.state))
+	m.HandleFunc("GET /api/order-qr/{id}", a.auth(a.orderQR))
+	m.HandleFunc("GET /api/client-report", a.auth(a.clientReport))
 	m.HandleFunc("POST /api/action", a.auth(a.action))
 	m.HandleFunc("POST /api/lease", a.auth(a.lease))
 	m.HandleFunc("GET /api/calendar-photo/{key}", a.auth(a.calendarPhoto))

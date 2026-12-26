@@ -46,8 +46,7 @@ func testApp(t *testing.T) *App {
 	check(t, a.init())
 	check(t, a.init())
 	check(t, a.calendar(time.Now()))
-	_, e = db.Exec(`update member set registered=now() where id=1;
- insert into member(id,name,role,registered) values (2,'Guest','guest',now()),(3,'Other','guest',now()),(4,'Staff','staff',now()),(5,'DJ','dj',now())`)
+	_, e = db.Exec(`insert into member(id,name,role,registered) values (2,'Guest','guest',now()),(3,'Other','guest',now()),(4,'Staff','staff',now()),(5,'DJ','dj',now())`)
 	check(t, e)
 	return a
 }

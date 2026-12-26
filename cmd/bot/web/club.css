@@ -149,7 +149,6 @@ footer {
 }
 .orb,
 .arch,
-.spark,
 .hero-copy {
   position: absolute;
 }
@@ -179,13 +178,6 @@ footer {
   height: 60%;
   right: -2%;
   background: linear-gradient(135deg, #364438, #141614 70%);
-}
-.spark {
-  right: 13%;
-  top: 36%;
-  font-size: clamp(70px, 9vw, 135px);
-  line-height: 1;
-  color: var(--accent);
 }
 .hero-copy {
   bottom: 8%;
@@ -943,5 +935,64 @@ input:focus-visible {
   }
   .day-number span {
     font-size: 10px;
+  }
+}
+.rescheduling {
+  background: #433325;
+  box-shadow: inset 0 0 0 2px #ffc47b;
+  scroll-margin-top: 16px;
+}
+.rescheduling h3 {
+  color: #ffd49f;
+}
+.grid:has(.product) {
+  align-items: stretch;
+}
+.product,
+.product form {
+  display: flex;
+  flex-direction: column;
+}
+.product form {
+  flex: 1;
+}
+.product form button {
+  margin-top: auto;
+}
+.pending-new {
+  background: #512e20;
+  box-shadow: inset 4px 0 #fa896d;
+}
+.pending-accepted {
+  background: #423819;
+  box-shadow: inset 4px 0 #ffd260;
+}
+.pending-ready {
+  background: #1b3c2b;
+  box-shadow: inset 4px 0 #97f7af;
+}
+#receipts {
+  margin-top: 16px;
+}
+#receipts details,
+details[id^='batch-'] {
+  background: #14161480;
+  padding: 14px;
+  margin-block: 8px;
+}
+.art .eyebrow {
+  text-transform: none;
+}
+.lounge {
+  position: absolute;
+  width: 43%;
+  top: 0;
+  right: 2%;
+  height: 78%;
+}
+@media (max-width: 760px) {
+  .lounge {
+    height: 68%;
+    right: 0;
   }
 }

@@ -3,6 +3,8 @@ const device = crypto.randomUUID()
 const $ = (s) => document.querySelector(s),
   view = $('#view'),
   path = location.pathname
+const tableHint = Number(new URLSearchParams(location.search).get('table')) || 0
+let scanOrder = Number(new URLSearchParams(location.search).get('order')) || 0
 const demo = location.origin === 'http://127.0.0.1:12550'
 const tg = window.Telegram?.WebApp
 const roles = {
@@ -116,8 +118,20 @@ async function load(silent = false, month = S?.month) {
   if (month) params.set('month', month)
   const s = await request('/api/state' + (params.size ? '?' + params : ''))
   if (current !== loadNumber) return
+  const unchanged = silent && JSON.stringify(s) === JSON.stringify(S)
+  if (
+    silent &&
+    (unchanged ||
+      $('form :focus') ||
+      $('details[open]') ||
+      $('form [name=ps]:checked') ||
+      (tab === 'floor' &&
+        [...document.querySelectorAll('.shares')].some(
+          (x) => x.closest('form').elements.qty.value !== '1',
+        )))
+  )
+    return
   S = s
-  if (silent && ($('form :focus') || $('details[open]'))) return
   render()
 }
 function login() {
@@ -153,6 +167,7 @@ async function init() {
       null,
       '',
       path +
+        (tableHint ? '?table=' + tableHint : '') +
         '#' +
         encodeURIComponent(new URLSearchParams(location.search).get('view')),
     )
@@ -235,25 +250,40 @@ function render() {
       songs: () => songs(false),
       music: () => songs(true),
     }[tab]()
-  if (tab === 'book') available()
+  if (tab === 'book') available(true)
+  if (tab === 'floor' && scanOrder) {
+    const target = $('#batch-' + scanOrder)
+    if (target) {
+      target.open = true
+      target.scrollIntoView({ block: 'center' })
+    } else notify('Заказ уже закрыт или недоступен')
+    scanOrder = 0
+  }
   if (tab === 'music') syncDeck()
+  if (tab === 'team') setPrices(true)
 }
 const myVisit = () => S.visits.find((x) => x.uid === S.me.id)
-const deskSelect = () =>
+const deskSelect = (selected = 0) =>
   opts(
     'Стол',
     'desk',
     S.desks.map((d) => [
       d.id,
-      '№ ' + d.id + (d.ps ? ' • PS' : '') + ' · ' + d.seats + ' мест',
+      '№ ' +
+        d.id +
+        (d.ps ? ' • PS' : '') +
+        ' · ' +
+        d.seats +
+        (d.seats === 2 ? ' места' : ' мест'),
     ]),
+    selected,
   )
 function book() {
   const mine = S.bookings.filter((b) => b.uid === S.me.id),
     b = mine.find((x) => x.id === reschedule)
   const days = S.hours
     .filter((x) => new Date(x.ends) > new Date(Date.now() + 7200000))
-    .slice(0, 30)
+    .slice(0, 31)
   return grid(
     card(
       b ? 'Перенести бронь' : 'Стол на два часа',
@@ -266,6 +296,12 @@ function book() {
             'Дата',
             'day',
             days.map((x) => [x.day, date(x.starts, false)]),
+            days.find(
+              (d) =>
+                b &&
+                Date.parse(d.starts) <= Date.parse(b.starts) &&
+                Date.parse(b.starts) < Date.parse(d.ends),
+            )?.day,
           ) +
             '<div class="date">' +
             opts('Начало', 'clock', []) +
@@ -278,9 +314,13 @@ function book() {
             '</div>' +
             check('С PlayStation') +
             '<div id="options"></div>',
-          'Подтвердить бронь',
+          b ? 'Подтвердить перенос' : 'Запросить бронь',
           { id: b?.id || 0 },
-        ),
+        ) +
+        (b
+          ? button('Оставить как есть', 'change', { id: 0 })
+          : text('После проверки заявки бот сообщит о подтверждении.')),
+      b ? 'rescheduling' : '',
     ) +
       card(
         'Мои брони',
@@ -289,6 +329,7 @@ function book() {
           (x) =>
             row('<b>Стол № ' + x.desk + '</b>', tag(x.guests + ' чел.')) +
             text(date(x.starts) + ' — ' + time(x.ends)) +
+            text(x.confirmed ? 'Бронь подтверждена' : 'Ожидает подтверждения') +
             '<div class="controls">' +
             button('Перенести', 'change', { id: x.id }) +
             button('Отменить', 'cancel', { id: x.id }, 'muted warn') +
@@ -298,11 +339,18 @@ function book() {
       ),
   )
 }
-function available() {
+function available(initial = false) {
   const f = $('#view form'),
     s = S.hours.find((x) => x.day === f.elements.day.value),
     clock = f.elements.clock
-  const prev = clock.value
+  const current =
+    initial && S.bookings.find((x) => x.id === reschedule && x.uid === S.me.id)
+  if (current)
+    f.elements.ps.checked = !!S.desks.find((d) => d.id === current.desk)?.ps
+  const desk = current?.desk || f.elements.desk?.value
+  const prev = current
+    ? new Date(Date.parse(current.starts) + 10800000).toISOString().slice(0, 16)
+    : clock.value
   let options = ''
   if (s)
     for (
@@ -337,8 +385,13 @@ function available() {
         'desk',
         choices.map((x) => [
           x.id,
-          'Стол № ' + x.id + ' · ' + x.seats + ' мест',
+          'Стол № ' +
+            x.id +
+            ' · ' +
+            x.seats +
+            (x.seats === 2 ? ' места' : ' мест'),
         ]),
+        desk,
       )
     : text(
         'Нет свободных столов. Выберите другое время или измените параметры.',
@@ -348,6 +401,60 @@ function available() {
 const item = (x) =>
   ({ hookah: 'Кальян', tea: 'Чай', set: 'Кальян + чай' })[x.item] +
   (x.tea ? ' · ' + (x.tea === 'black' ? 'чёрный' : 'зелёный') : '')
+
+function split(total, n) {
+  if (!Number.isInteger(n) || n < 1 || n > 100)
+    return 'Выберите от 1 до 100 человек'
+  const low = Math.floor(total / n),
+    extra = total % n
+  if (n === 1) return 'Целиком · ' + money(total)
+  return (
+    (extra ? extra + ' × ' + money(low + 1) + ' и ' : '') +
+    (n - extra) +
+    ' × ' +
+    money(low)
+  )
+}
+function paymentPanel(v) {
+  if (v.party && v.party !== v.id)
+    return text('Общий счёт закрывается у гостя со счётом №' + v.party)
+  const total = v.shared_due ?? v.due
+  return (
+    form(
+      'pay',
+      opts('Оплата на месте', 'value', [
+        ['cash', 'Наличные'],
+        ['card', 'Карта'],
+        ['transfer', 'Перевод'],
+      ]) +
+        field(
+          'Разделить поровну · человек',
+          'qty',
+          'number',
+          1,
+          'required min="1" max="100"',
+        ) +
+        '<p class="shares" data-total="' +
+        total +
+        '">' +
+        split(total, 1) +
+        '</p>',
+      'Закрыть счёт',
+      { id: v.id, amount: total },
+    ) + (v.party ? '' : form('move', deskSelect(), 'Пересадить', { id: v.id }))
+  )
+}
+function groupItems(lines) {
+  const groups = new Map()
+  for (const x of lines) {
+    const name =
+      (x.item === 'tea' ? '🍵 ' : x.item === 'set' ? '💨 🍵 ' : '💨 ') +
+      item(x) +
+      (x.state === 'cancelled' ? ' · отменено' : '')
+    groups.set(name, (groups.get(name) || 0) + 1)
+  }
+  return [...groups].map(([n, q]) => text(n + ' × ' + q)).join('')
+}
 function bill(v, staff = false) {
   const orders = S.orders.filter((o) => o.visit === v.id)
   const next = {
@@ -355,14 +462,52 @@ function bill(v, staff = false) {
     accepted: ['Готово', 'ready'],
     ready: ['Подать', 'served'],
   }
+  const state = ['new', 'accepted', 'ready'].find((k) =>
+    orders.some((x) => x.state === k),
+  )
+  const batches = [...new Set(orders.map((o) => o.batch).filter(Boolean))]
+  const cards = batches
+    .map((id) => {
+      const lines = orders.filter((o) => o.batch === id)
+      const title = staff ? 'Заказ №' + id : 'Показать заказ №' + id + ' · QR'
+      return (
+        '<details id="batch-' +
+        id +
+        '"><summary>' +
+        title +
+        '</summary><b>Стол №' +
+        v.desk +
+        ' · ' +
+        money(sum(lines, 'total')) +
+        '</b>' +
+        groupItems(lines) +
+        (staff
+          ? lines.some((x) => x.state === 'new')
+            ? button('Взять в работу', 'acceptBatch', { id }, '')
+            : ''
+          : '<img loading="lazy" width="180" style="max-width:100%" alt="QR заказа" src="/api/order-qr/' +
+            id +
+            '">') +
+        '</details>'
+      )
+    })
+    .join('')
   return card(
     'Стол № ' + v.desk + ' · ' + esc(v.name),
     text('С ' + time(v.started) + ' · №' + v.id) +
+      cards +
       list(
         orders,
         (x) =>
-          row(item(x), money(x.total)) +
-          text(labels[x.state] + (x.reason ? ' · ' + esc(x.reason) : '')) +
+          row(
+            (x.batch ? '№' + x.batch + ' · ' : '') + item(x),
+            money(x.total),
+          ) +
+          text(
+            (!staff && x.state === 'new'
+              ? 'Ожидает принятия'
+              : labels[x.state]) + (x.reason ? ' · ' + esc(x.reason) : ''),
+          ) +
           (staff && next[x.state]
             ? '<div class="controls">' +
               button(
@@ -375,60 +520,119 @@ function bill(v, staff = false) {
               '</div>'
             : ''),
       ) +
-      row('<b>Итого</b>', '<b>' + money(v.due) + '</b>') +
-      (staff
-        ? form(
-            'pay',
-            opts('Оплата на месте', 'value', [
-              ['cash', 'Наличные'],
-              ['card', 'Карта'],
-              ['transfer', 'Перевод'],
-            ]),
-            'Закрыть счёт',
-            { id: v.id },
-          ) + form('move', deskSelect(), 'Пересадить', { id: v.id })
-        : ''),
+      row(
+        v.party ? 'Свои позиции' : '<b>Итого</b>',
+        '<b>' + money(v.due) + '</b>',
+      ) +
+      (v.party
+        ? row('<b>Общий счёт №' + v.party + '</b>', money(v.shared_due))
+        : '') +
+      (staff ? paymentPanel(v) : ''),
+    staff && state ? 'pending-' + state : '',
+  )
+}
+let cart = [],
+  cartVisit,
+  selectedTable = tableHint,
+  cartKey
+function walkIn() {
+  const pending = S.seating.find((x) => x.uid === S.me.id)
+  if (pending)
+    return card(
+      'Стол №' + pending.desk,
+      text(
+        'Ожидаем подтверждения посадки · ' +
+          (pending.shared ? 'общий счёт' : 'отдельный счёт'),
+      ) + button('Отменить заявку', 'cancelSeat', { id: pending.id }),
+    )
+  const desk = S.desks.find((d) => d.id === selectedTable) || S.desks[0]
+  if (!desk) return text('Нет активных столов')
+  const taken = S.tables.some((x) => x.desk === desk.id)
+  return grid(
+    card(
+      'Я за столом',
+      text('Отправьте заявку и дождитесь подтверждения сотрудника.') +
+        form(
+          'requestSeat',
+          deskSelect(desk.id) +
+            (taken
+              ? check('Присоединиться к общему счёту') +
+                text('Оставьте без отметки для отдельного счёта.')
+              : ''),
+          'Подтвердить номер стола',
+        ),
+    ) +
+      card(
+        'Заказ после посадки',
+        text(
+          'Номер гостя — ' +
+            S.me.id +
+            '. Если вы бронировали стол, назовите его сотруднику.',
+        ) + '<a href="#book">Мои брони →</a>',
+      ),
   )
 }
 function menu() {
   const v = myVisit(),
     u = S.me
-  if (!v)
-    return card(
-      'Заказ после посадки',
-      text('Покажите сотруднику свой номер гостя — ' + u.id + '.') +
-        '<a href="#book">Забронировать стол →</a>',
+  if (!v) return walkIn()
+  if (v.id !== cartVisit) {
+    cart = []
+    cartVisit = v.id
+    cartKey = crypto.randomUUID()
+  }
+  const now = new Date(Date.now() + 10800000)
+  const daytime = now.getUTCHours() >= 12 && now.getUTCHours() < 18
+  let credits = S.orders
+    .filter(
+      (x) =>
+        x.visit === v.id &&
+        x.promo &&
+        x.state !== 'cancelled' &&
+        new Date(Date.parse(x.created) + 10800000)
+          .toISOString()
+          .slice(0, 10) === now.toISOString().slice(0, 10),
     )
-  const day = +new Date().toLocaleString('en-GB', {
-    hour: '2-digit',
-    timeZone: 'Europe/Moscow',
-  })
-  const credits = S.orders
-    .filter((x) => x.visit === v.id && x.promo && x.state !== 'cancelled')
     .reduce(
       (k, x) =>
         Math.max(0, k + (x.item === 'hookah' ? 1 : x.item === 'tea' ? -1 : 0)),
       0,
     )
-  const free = day >= 12 && day < 18 && credits > 0
+  let total = 0,
+    saved = 0
+  const contents = cart
+    .map(({ value, tea, qty }, i) => {
+      const h = value === 'tea' ? 0 : qty,
+        t = value === 'hookah' ? 0 : qty
+      const free = daytime ? Math.min(t, credits + h) : 0
+      credits += h - free
+      const charge = h * u.hookah + (t - free) * u.tea
+      total += charge
+      saved += free * u.tea
+      return (
+        '<div class="item">' +
+        row(item({ item: value, tea }) + ' × ' + qty, money(charge)) +
+        '<div class="controls">' +
+        button('−', 'cartQty', { i, delta: -1 }) +
+        button('+', 'cartQty', { i, delta: 1 }) +
+        button('Убрать', 'cartQty', { i, delta: -qty }) +
+        '</div></div>'
+      )
+    })
+    .join('')
   const tea = opts('Чай', 'tea', [
     ['black', 'Чёрный'],
     ['green', 'Зелёный'],
   ])
   return stack(
-    bill(v) +
-      text(
-        'С 12:00 до 18:00 один чай к каждому кальяну бесплатно. Можно дозаказать до 18:00 в этом же счёте.',
-      ) +
+    text(
+      'С 12:00 до 18:00 один чай к каждому кальяну бесплатно. Можно дозаказать до 18:00 в этом же счёте.',
+    ) +
       grid(
         [
           ['hookah', 'Кальян', u.hookah],
-          ['tea', free ? 'Чай · к кальяну' : 'Чай', free ? 0 : u.tea],
-          [
-            'set',
-            'Кальян + чай',
-            u.hookah + (day >= 12 && day < 18 ? 0 : u.tea),
-          ],
+          ['tea', 'Чай', daytime && credits ? 0 : u.tea],
+          ['set', 'Кальян + чай', u.hookah + (daytime ? 0 : u.tea)],
         ]
           .map(([value, label, cost]) =>
             card(
@@ -436,13 +640,24 @@ function menu() {
               '<div class="metric">' +
                 money(cost) +
                 '</div>' +
-                form('order', value === 'hookah' ? '' : tea, 'Заказать', {
+                form('addItem', value === 'hookah' ? '' : tea, 'Добавить', {
                   value,
                 }),
+              'product',
             ),
           )
           .join(''),
-      ),
+      ) +
+      card(
+        'Корзина · стол №' + v.desk,
+        contents
+          ? contents +
+              (saved ? text('Скидка на чай −' + money(saved)) : '') +
+              row('К отправке', money(total)) +
+              button('Отправить заказ', 'cart', { id: v.id, amount: total }, '')
+          : text('Выберите позиции, затем отправьте заказ.'),
+      ) +
+      bill(v),
   )
 }
 function profile() {
@@ -474,6 +689,7 @@ function profile() {
           button('Выйти', 'logout') +
           '</div>',
       ) +
+      spending() +
       grid(
         card(
           'История визитов',
@@ -519,9 +735,49 @@ function floor() {
           (x) =>
             row(esc(x.name) + ' · ' + date(x.starts), tag('№' + x.desk)) +
             text(x.guests + ' гостей') +
-            button('Посадить', 'seat', { id: x.id }),
+            (x.confirmed
+              ? button('Посадить', 'seat', { id: x.id })
+              : text(
+                  x.phone
+                    ? 'Перезвонить · <a href="tel:' +
+                        esc(x.phone) +
+                        '">' +
+                        esc(x.phone) +
+                        '</a>'
+                    : 'Ожидает подтверждения · телефон недоступен',
+                ) +
+                '<div class="controls">' +
+                button(
+                  'Подтвердить',
+                  'bookingDecision',
+                  { id: x.id, ps: true },
+                  '',
+                ) +
+                button('Отклонить', 'bookingDecision', {
+                  id: x.id,
+                  ps: false,
+                }) +
+                '</div>'),
         ),
       ) +
+        (S.seating.length
+          ? card(
+              'Заявки на посадку',
+              list(
+                S.seating,
+                (x) =>
+                  row(esc(x.name), tag('Стол №' + x.desk)) +
+                  text(
+                    (x.shared ? 'Общий счёт' : 'Отдельный счёт') +
+                      ' · проверьте возраст',
+                  ) +
+                  '<div class="controls">' +
+                  button('Посадить · 18+', 'seatOK', { id: x.id }, '') +
+                  button('Отклонить', 'seatNo', { id: x.id }) +
+                  '</div>',
+              ),
+            )
+          : '') +
         card(
           'Гость без брони',
           form(
@@ -847,12 +1103,10 @@ function shifts() {
   for (const entry of S.calendar) {
     if (!days.has(entry.day)) days.set(entry.day, [])
     const key = entry.day + '/' + entry.slot
-    days
-      .get(entry.day)
-      .push({
-        ...(operational.get(key) || entry),
-        publication: published.get(key),
-      })
+    days.get(entry.day).push({
+      ...(operational.get(key) || entry),
+      publication: published.get(key),
+    })
   }
   if (!days.has(selectedDay))
     selectedDay = days.has(S.calendarToday)
@@ -956,6 +1210,203 @@ function moneyLog(kind) {
         : ''),
   )
 }
+
+function spending(manage = false) {
+  const people = manage
+    ? [...S.people].sort(
+        (a, b) => Number(b.role === 'guest') - Number(a.role === 'guest'),
+      )
+    : []
+  return card(
+    manage ? 'Траты клиента' : 'Мои чеки',
+    text(
+      'Оставьте даты пустыми, чтобы увидеть все оплаты. Ночные чеки относятся к дню начала смены.',
+    ) +
+      form(
+        'clientReport',
+        (manage ? person(people) : '') +
+          '<div class="date">' +
+          field('С', 'from', 'date', '', '') +
+          field('По', 'to', 'date', '', '') +
+          '</div>',
+        'Показать чеки',
+        { uid: S.me.id },
+      ) +
+      '<div id="receipts" aria-live="polite"></div>',
+  )
+}
+const localStamp = (v) =>
+  new Date(v).toLocaleString('ru-RU', {
+    timeZone: 'Europe/Moscow',
+    dateStyle: 'short',
+    timeStyle: 'short',
+  })
+const payment = { card: 'Карта', cash: 'Наличные', transfer: 'Перевод' }
+async function showChecks({ uid, from, to }) {
+  const host = $('#receipts')
+  host.textContent = 'Загружаем чеки…'
+  try {
+    const c = await request(
+      '/api/client-report?' + new URLSearchParams({ uid, from, to }),
+    )
+    const totals = (x) =>
+      text(
+        'Скидка по категории ' +
+          money(x.discount) +
+          ' · Акция на чай ' +
+          money(x.promotion),
+      )
+    host.innerHTML =
+      '<h3>' +
+      esc(c.name) +
+      ' · ' +
+      labels[c.tier] +
+      '</h3>' +
+      text((from || 'За всё время') + (to ? ' по ' + to : '')) +
+      row('Оплачено · чеков ' + c.count, '<b>' + money(c.paid) + '</b>') +
+      row('Средний чек', money(c.average)) +
+      totals(c) +
+      text(
+        Object.entries(payment)
+          .map(
+            ([k, v]) =>
+              v +
+              ' ' +
+              money(
+                sum(
+                  c.receipts.filter((r) => r.payment === k),
+                  'paid',
+                ),
+              ),
+          )
+          .join(' · '),
+      ) +
+      (c.count
+        ? '<button class="muted" type="button" id="receipt-download">Скачать чеки CSV</button>'
+        : '') +
+      list(
+        c.receipts,
+        (r) =>
+          details(
+            '№' + r.id + ' · ' + localStamp(r.ended) + ' · ' + money(r.paid),
+            text(
+              'Стол №' +
+                r.desk +
+                ' · ' +
+                (payment[r.payment] || '—') +
+                ' · ' +
+                r.day +
+                ' · Смена ' +
+                (r.slot || '—'),
+            ) +
+              (r.party
+                ? text(
+                    'Общий счёт №' + r.party + ' · учтены только свои позиции',
+                  )
+                : '') +
+              (r.parts > 1 ? text('Оплата поровну · человек ' + r.parts) : '') +
+              text(
+                'Визит с ' +
+                  localStamp(r.started) +
+                  ' до ' +
+                  localStamp(r.ended),
+              ) +
+              list(
+                r.items,
+                (o) =>
+                  row(
+                    item(o) + ' · ' + labels[o.tier],
+                    o.state === 'cancelled' ? 'Отменено' : money(o.total),
+                  ) +
+                  text(
+                    time(o.created) +
+                      (o.discount
+                        ? ' · По категории −' + money(o.discount)
+                        : '') +
+                      (o.promotion ? ' · Акция −' + money(o.promotion) : ''),
+                  ),
+              ) +
+              totals(r),
+          ),
+        'За этот период закрытых счетов нет.',
+      )
+    const download = host.querySelector('button')
+    if (download)
+      download.onclick = () => {
+        const rows = [
+          [
+            'Клиент',
+            'Счёт',
+            'Рабочий день',
+            'Смена',
+            'Стол',
+            'Посадка',
+            'Оплата',
+            'Способ',
+            'Общий счёт',
+            'Частей',
+            'Заказано клиентом, ₽ (один раз)',
+            'Время заказа',
+            'Позиция',
+            'Категория',
+            'Статус',
+            'Скидка, ₽',
+            'Акция, ₽',
+            'Позиция, ₽',
+          ],
+        ]
+        for (const r of c.receipts) {
+          const lines = r.items.length ? r.items : [null]
+          lines.forEach((o, i) =>
+            rows.push([
+              c.uid,
+              r.id,
+              r.day,
+              r.slot,
+              r.desk,
+              localStamp(r.started),
+              localStamp(r.ended),
+              payment[r.payment],
+              r.party,
+              r.parts,
+              i ? '' : r.paid / 100,
+              ...(o
+                ? [
+                    localStamp(o.created),
+                    item(o),
+                    labels[o.tier],
+                    labels[o.state],
+                    o.discount / 100,
+                    o.promotion / 100,
+                    o.total / 100,
+                  ]
+                : ['', '', '', '', '', '', '']),
+            ]),
+          )
+        }
+        saveCSV(rows, 'receipts-' + c.uid + '.csv')
+      }
+  } catch (e) {
+    host.textContent = e.message
+  }
+}
+function setPrices(reset) {
+  const f = $('#prices select')?.form
+  if (!f) return
+  const { uid, value, amount, rate } = f.elements
+  const x = S.people.find((p) => p.id === Number(uid.value))
+  if (!x) return
+  if (reset) value.value = x.tier
+  for (const [input, n] of [
+    [amount, x.hookah],
+    [rate, x.tea],
+  ]) {
+    input.disabled = value.value !== 'vip'
+    input.closest('label').hidden = input.disabled
+    input.value = x.tier === 'vip' && n != null ? n / 100 : ''
+  }
+}
+
 function reports() {
   const data = S.reports.map((r) => r.totals)
   return stack(
@@ -985,6 +1436,7 @@ function reports() {
             button('Скачать CSV', 'csv'),
         ),
     ) +
+      (S.manage ? spending(true) : '') +
       card(
         'Смены',
         list(
@@ -1331,24 +1783,26 @@ function team() {
         ) +
           card(
             'Цены',
-            form(
-              'tier',
-              person(S.people) +
-                opts('Категория', 'value', [
-                  ['base', 'Клиент'],
-                  ['top', 'Top'],
-                  ['vip', 'VIP'],
-                ]) +
-                text(
-                  'Только VIP. Пустые поля сохранят стандартные 700 ₽ и 0 ₽.',
-                ) +
-                ['amount', 'rate']
-                  .map((k, i) =>
-                    rub(i ? 'Чай' : 'Кальян', k).replace('required', ''),
-                  )
-                  .join(''),
-              'Сохранить',
-            ),
+            '<div id="prices">' +
+              form(
+                'tier',
+                person(S.people) +
+                  opts('Категория', 'value', [
+                    ['base', 'Клиент'],
+                    ['top', 'Top'],
+                    ['vip', 'VIP'],
+                  ]) +
+                  text(
+                    'Только VIP. Пустые поля сохранят стандартные 700 ₽ и 0 ₽.',
+                  ) +
+                  ['amount', 'rate']
+                    .map((k, i) =>
+                      rub(i ? 'Чай' : 'Кальян', k).replace('required', ''),
+                    )
+                    .join(''),
+                'Сохранить',
+              ) +
+              '</div>',
           ) +
           (S.me.role === 'owner'
             ? card(
@@ -1555,13 +2009,16 @@ function csv() {
       s.earned / 100,
     ]),
   ]
+  saveCSV(rows, 'shifts.csv')
+}
+function saveCSV(rows, name) {
   const a = document.createElement('a')
   a.href = URL.createObjectURL(
     new Blob(['\ufeff' + rows.map((r) => r.join(';')).join('\n')], {
       type: 'text/csv',
     }),
   )
-  a.download = 'shifts.csv'
+  a.download = name
   a.click()
   URL.revokeObjectURL(a.href)
 }
@@ -1569,6 +2026,19 @@ async function run(b) {
   if (busy) return
   busy = true
   try {
+    if (b.op === 'addItem' || b.op === 'cartQty') {
+      const delta = b.delta ?? 1
+      if (sum(cart, 'qty') + delta > 20)
+        return notify('До 20 позиций за один заказ')
+      const last = cart.at(-1)
+      if (b.op === 'cartQty') cart[b.i].qty += delta
+      else if (last?.value === b.value && last.tea === b.tea) last.qty++
+      else cart.push({ value: b.value, tea: b.tea, qty: 1 })
+      cart = cart.filter((x) => x.qty > 0)
+      cartKey = crypto.randomUUID()
+      return render()
+    }
+    if (b.op === 'clientReport') return await showChecks(b)
     if (b.op === 'editRoster') return editRoster(b)
     if (b.op === 'cancelRoster') return $('#roster-dialog').close()
     if (
@@ -1610,7 +2080,10 @@ async function run(b) {
       filter = '?from=' + day.toISOString().slice(0, 10) + '&to=' + S.today
     } else if (b.op === 'change') {
       reschedule = b.id
-      return render()
+      render()
+      $('.rescheduling select')?.focus()
+      $('.rescheduling')?.scrollIntoView({ block: 'start' })
+      return
     } else if (b.op === 'csv') return csv()
     else {
       if (b.op === 'reject') {
@@ -1627,7 +2100,14 @@ async function run(b) {
           'notify',
           'correct',
         ].includes(b.op) &&
-        !confirm('Подтвердить действие?')
+        !confirm(
+          b.op === 'pay'
+            ? 'Подтвердите получение ' +
+                money(b.amount) +
+                ' на месте. ' +
+                split(b.amount, b.qty)
+            : 'Подтвердить действие?',
+        )
       )
         return
       if (b.op === 'book') {
@@ -1636,7 +2116,10 @@ async function run(b) {
         delete b.day
         if (b.id) b.op = 'rebook'
       }
-      b.key = crypto.randomUUID()
+      if (b.op === 'cart') {
+        b.lines = cart
+        b.key = cartKey
+      } else b.key = crypto.randomUUID()
       const picture = b.picture
       delete b.picture
       if (picture?.size) {
@@ -1645,6 +2128,10 @@ async function run(b) {
         payload.append('picture', picture)
         await request('/api/action', payload)
       } else await request('/api/action', b)
+      if (b.op === 'cart') {
+        cart = []
+        cartKey = crypto.randomUUID()
+      }
       if (['pause', 'hire', 'resume'].includes(b.op))
         $('#roster-dialog')?.close()
       if (b.op === 'logout') {
@@ -1673,7 +2160,11 @@ async function run(b) {
                 ? 'Анонс сохранён. В демо рассылка отключена'
                 : 'Анонс сохранён'
               : 'Черновик сохранён без публикации'
-            : 'Готово',
+            : {
+                cart: 'Заказ отправлен',
+                book: 'Заявка отправлена',
+                rebook: 'Перенос ожидает подтверждения',
+              }[b.op] || 'Готово',
         )
     }
     await load()
@@ -1717,6 +2208,10 @@ document.addEventListener('click', async (e) => {
   run(JSON.parse(target.dataset.action))
 })
 view.addEventListener('input', (e) => {
+  if (e.target.name === 'qty') {
+    const el = e.target.form?.querySelector('.shares')
+    if (el) el.textContent = split(+el.dataset.total, +e.target.value)
+  }
   if (!demo || tab !== 'shifts') return
   const form = e.target.form
   if (!form?.querySelector('[name=picture]')) return
@@ -1727,6 +2222,12 @@ view.addEventListener('input', (e) => {
   }
 })
 view.addEventListener('change', (e) => {
+  if (tab === 'menu' && e.target.name === 'desk') {
+    selectedTable = +e.target.value
+    return render()
+  }
+  if (e.target.closest('#prices') && e.target.tagName === 'SELECT')
+    setPrices(e.target.name === 'uid')
   if (tab === 'book' && e.target.name !== 'desk') available()
   if (e.target.name === 'picked') {
     const selected = selectedWork(e.target.form)

@@ -64,9 +64,11 @@ func (a *App) state(w http.ResponseWriter, r *http.Request, u User) {
 	list("desks", "select * from desks where active order by id")
 	list("availability", "select desk,starts,ends,case when uid=$1 then id end as mine from bookings where ends>now() and status in ('booked','seated')", u.ID)
 	list("hours", "select day,min(starts) as starts,max(ends) as ends from shifts where ends>now() and closed is null group by day order by day")
-	list("bookings", `select b.*,m.name from bookings b join member m on m.id=uid where (uid=$1 or $2) and ends>now()-interval '6 hours' and status='booked' order by starts`, u.ID, u.staff())
-	list("visits", `select v.*,m.name,coalesce((select sum(total) from priced where visit=v.id),0) as due from visits v join member m on m.id=uid where (uid=$1 or $2) and ended is null order by desk`, u.ID, u.staff())
-	list("orders", `select p.*,v.desk,v.uid,m.name from priced p join visits v on v.id=p.visit join member m on m.id=v.uid where (v.uid=$1 or $2) and ended is null order by p.id`, u.ID, u.staff())
+	list("seating", `select r.id,r.desk,r.shared,r.expires,r.uid,m.name from seating r join member m on m.id=r.uid where r.expires>now() and (r.uid=$1 or $2) order by r.id`, u.ID, u.staff())
+	list("tables", `select distinct desk from visits where ended is null`)
+	list("bookings", `select b.*,m.name,case when b.confirmed is null and ($3 or exists(select from shifts where worker=$1 and starts<=now() and ends>now() and closed is null)) then m.phone end phone from bookings b join member m on m.id=uid where (uid=$1 or $2) and ends>now()-interval '6 hours' and status='booked' order by starts`, u.ID, u.staff(), u.manager())
+	list("visits", `select v.*,m.name,(select sum(p.total) from priced p join visits g on p.visit=g.id where g.party=v.party and g.ended is null) as shared_due,coalesce((select sum(total) from priced where visit=v.id),0) as due from visits v join member m on m.id=uid where (uid=$1 or $2) and ended is null order by desk`, u.ID, u.staff())
+	list("orders", `select p.*,b.batch,v.desk,v.uid,m.name from priced p left join order_batch b on b.line=p.id join visits v on v.id=p.visit join member m on m.id=v.uid where (v.uid=$1 or $2) and ended is null order by p.id`, u.ID, u.staff())
 	list("history", `select v.id,desk,started,ended,paid,(select count(*) from orders where visit=v.id and state='served') as items from visits v where uid=$1 and ended is not null order by started desc limit 100`, u.ID)
 	list("stats", `select count(*) as visits,coalesce(sum(paid),0) as spent,coalesce(sum(extract(epoch from coalesce(ended,now())-started)),0)::bigint as seconds,
  (select count(*) from orders o join visits v on v.id=o.visit where v.uid=$1 and o.state='served') as orders,
@@ -85,7 +87,7 @@ func (a *App) state(w http.ResponseWriter, r *http.Request, u User) {
 		}
 	}
 	if u.staff() {
-		list("people", `select id,name,role,paused,case when $1 then tier end tier from member where registered is not null and ($1 or role in ('owner','admin','staff') or id in(select uid from visits where ended is null)) order by name`, u.manager())
+		list("people", `select id,name,role,paused,case when $1 then tier end tier,case when $1 then hookah end hookah,case when $1 then tea end tea from member where registered is not null and ($1 or role in ('owner','admin','staff') or id in(select uid from visits where ended is null)) order by name`, u.manager())
 		list("shifts", `select s.id,s.day,s.slot,s.starts,s.ends,s.worker,m.name,s.revision,s.confirmed_at,
  case when $2 or $1 in(s.worker,s.swap_to) then s.swap_to end as swap_to,
  case when $2 or $1 in(s.worker,s.swap_to) then s.swap_shift end as swap_shift,

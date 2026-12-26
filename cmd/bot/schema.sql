@@ -46,6 +46,7 @@ CREATE TABLE IF NOT EXISTS visits (
  payment text CHECK(payment IN ('cash','card','transfer')), paid bigint, paid_shift bigint REFERENCES shifts,
  cashier bigint REFERENCES member
 );
+ALTER TABLE visits ADD COLUMN IF NOT EXISTS party bigint REFERENCES visits;
 CREATE UNIQUE INDEX IF NOT EXISTS one_seat ON visits(uid) WHERE ended IS NULL;
 CREATE TABLE IF NOT EXISTS orders (
  id bigserial PRIMARY KEY, visit bigint NOT NULL REFERENCES visits,
@@ -107,7 +108,7 @@ LANGUAGE sql STABLE AS $$
  'cash',coalesce((select sum(paid) from visits where paid_shift=sid and payment='cash'),0),
  'card',coalesce((select sum(paid) from visits where paid_shift=sid and payment='card'),0),
  'transfer',coalesce((select sum(paid) from visits where paid_shift=sid and payment='transfer'),0),
- 'bills',(select count(*) from visits where paid_shift=sid),
+ 'bills',(select count(distinct coalesce(party,id)) from visits where paid_shift=sid),
  'cancelled',(select count(*) from orders where shift_id=sid and state='cancelled'),
  'hookahs',count(*) filter(where item in ('hookah','set')),
  'teas',count(*) filter(where item in ('tea','set')),
@@ -177,3 +178,20 @@ CREATE OR REPLACE VIEW published_posts AS
  JOIN member m ON m.id=s.worker AND m.registered IS NOT NULL
  WHERE p.published_at IS NOT NULL
  ORDER BY s.id,p.published_at DESC;
+
+CREATE INDEX IF NOT EXISTS paid_history ON visits(uid, ended DESC) WHERE ended IS NOT NULL;
+CREATE INDEX IF NOT EXISTS order_receipt ON orders(visit, shift_id, id);
+ALTER TABLE bookings ADD COLUMN IF NOT EXISTS confirmed timestamptz DEFAULT now();
+ALTER TABLE bookings ALTER COLUMN confirmed DROP DEFAULT;
+ALTER TABLE visits ADD COLUMN IF NOT EXISTS parts int CHECK(parts between 1 and 100);
+CREATE TABLE IF NOT EXISTS seating (
+ id bigserial PRIMARY KEY, uid bigint UNIQUE NOT NULL REFERENCES member,
+ desk int NOT NULL REFERENCES desks, shared boolean NOT NULL, expires timestamptz NOT NULL
+);
+CREATE TABLE IF NOT EXISTS table_hint (
+ uid bigint PRIMARY KEY, desk int NOT NULL REFERENCES desks, expires timestamptz NOT NULL
+);
+CREATE TABLE IF NOT EXISTS order_batch (
+ line bigint PRIMARY KEY REFERENCES orders, batch bigint NOT NULL REFERENCES orders
+);
+CREATE INDEX IF NOT EXISTS batch_lines ON order_batch(batch);
