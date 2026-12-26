@@ -43,6 +43,26 @@ func appButton(s, url string) object   { return object{"text": s, "web_app": obj
 var phoneFormat = regexp.MustCompile(`^\+?[0-9]{7,15}$`)
 
 func (a *App) ServeUpdate(up *tbot.Update) error {
+	if q := up.CallbackQuery; q != nil {
+		if q.From == nil || q.Message == nil || q.Message.Chat == nil || q.Message.Chat.Type != tbot.ChatTypePrivate || q.Message.Chat.ID != q.From.ID {
+			return nil
+		}
+		var id, rev int64
+		if n, e := fmt.Sscanf(q.Data, "assignment:%d:%d", &id, &rev); e != nil || n != 2 || q.Data != fmt.Sprintf("assignment:%d:%d", id, rev) {
+			return nil
+		}
+		message := "Смена подтверждена"
+		err := a.perform(q.From.ID, Action{Op: "confirmShift", ID: id, Revision: rev, Key: fmt.Sprintf("tg-assignment-%d", up.ID)})
+		if err != nil {
+			message = "Это назначение уже недоступно. Проверьте график."
+		}
+		if a.tg != nil {
+			if err := a.tg.Do("answerCallbackQuery", object{"callback_query_id": q.ID, "text": message}, nil); err != nil {
+				a.OnTBotError(err)
+			}
+		}
+		return nil
+	}
 	m := up.Message
 	if m == nil || m.From == nil || m.Chat == nil || m.Chat.Type != tbot.ChatTypePrivate || m.Chat.ID != m.From.ID {
 		return nil
@@ -239,6 +259,9 @@ func (a *App) schedule(now time.Time) error {
 	}
 	for _, q := range []string{
 		"delete from sessions where expires<now()",
+		`update jobs j set state='cancelled' where state='pending' and key like 'assignment:%' and not exists(
+          select from shifts s join member m on m.id=s.worker where s.id=split_part(j.key,':',2)::bigint and s.revision=split_part(j.key,':',3)::bigint
+          and s.worker=j.recipient and starts>now() and s.confirmed_at is null and m.registered is not null and not m.paused)`,
 		"delete from oauth_requests where expires<now()",
 		`delete from shift_photos p where not exists(select from shifts s where s.photo=p.ref)
           and not exists(select from jobs j where j.state in ('sending','pending') and j.body->>'photo'=p.ref)`,

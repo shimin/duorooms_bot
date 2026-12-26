@@ -10,10 +10,16 @@ import (
 	"time"
 )
 
+type ShiftPick struct {
+	ID       int64 `json:"id"`
+	Revision int64 `json:"revision"`
+}
+
 type Action struct {
+	Shifts                                           []ShiftPick `json:",omitempty"`
 	picture                                          []byte
 	Op, Key, Text, Value, Date, End, Tea, Link, File string
-	ID, UID, Other                                   int64
+	ID, UID, Other, Revision                         int64
 	Desk, Seats, Slot, Qty                           int
 	Amount, Rate, TeaRate                            *int
 	PS                                               bool

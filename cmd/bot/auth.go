@@ -26,12 +26,14 @@ type User struct {
 	Role      string `json:"role"`
 	Tier      string `json:"tier"`
 	Marketing bool   `json:"marketing"`
-	Hookah    int    `json:"hookah"`
-	Tea       int    `json:"tea"`
+	Paused    bool   `json:"paused"`
+	finishing bool
+	Hookah    int `json:"hookah"`
+	Tea       int `json:"tea"`
 }
 
 func (u User) manager() bool { return u.Role == "owner" || u.Role == "admin" }
-func (u User) staff() bool   { return u.Role == "staff" || u.manager() }
+func (u User) staff() bool   { return u.manager() || u.Role == "staff" && (!u.Paused || u.finishing) }
 func (u User) dj() bool      { return u.Role == "dj" || u.Role == "owner" }
 func (u *User) prices() {
 	switch u.Tier {
@@ -50,12 +52,14 @@ func (u *User) prices() {
 }
 func user(row *sql.Row) (User, error) {
 	var u User
-	err := row.Scan(&u.ID, &u.Name, &u.Role, &u.Tier, &u.Marketing, &u.Hookah, &u.Tea)
+	err := row.Scan(&u.ID, &u.Name, &u.Role, &u.Tier, &u.Marketing, &u.Hookah, &u.Tea, &u.Paused, &u.finishing)
 	u.prices()
 	return u, err
 }
 
-const memberSQL = "select m.id,m.name,m.role,m.tier,m.marketing,coalesce(m.hookah,-1),coalesce(m.tea,-1) from member m "
+const memberSQL = `select m.id,m.name,m.role,m.tier,m.marketing,coalesce(m.hookah,-1),coalesce(m.tea,-1),m.paused,
+ m.paused and exists(select from shifts where worker=m.id and starts<=now() and ends>now() and closed is null)
+ from member m `
 
 func digest(s string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(s))) }
 func mac(key []byte, s string) []byte {

@@ -66,9 +66,13 @@ func (a *App) state(w http.ResponseWriter, r *http.Request, u User) {
 		}
 	}
 	if u.staff() {
-		list("people", `select id,name,role,case when $1 then tier end tier from member where registered is not null and ($1 or role in ('owner','admin','staff') or id in(select uid from visits where ended is null)) order by name`, u.manager())
-		list("shifts", `select s.id,s.day,s.slot,s.starts,s.ends,s.worker,m.name,s.swap_to,s.swap_shift,p.link,p.intro,p.approved,p.photo<>'' as photo,p.photo like 'local:%' as preview,p.inherited,s.closed
+		list("people", `select id,name,role,paused,case when $1 then tier end tier from member where registered is not null and ($1 or role in ('owner','admin','staff') or id in(select uid from visits where ended is null)) order by name`, u.manager())
+		list("shifts", `select s.id,s.day,s.slot,s.starts,s.ends,s.worker,m.name,s.revision,s.confirmed_at,s.swap_to,s.swap_shift,p.link,p.intro,p.approved,p.photo<>'' as photo,p.photo like 'local:%' as preview,p.inherited,s.closed
  from shifts s join shift_posts p on p.id=s.id left join member m on s.worker=m.id where ends>now()-interval '24 hours' order by starts`)
+	} else if u.Role == "staff" {
+		list("shifts", `select id,day,slot,starts,ends,worker,closed from shifts where worker=$1 and starts<=now() and ends>now()-interval '24 hours' and closed is null order by starts`, u.ID)
+	}
+	if u.staff() || u.Role == "staff" {
 		list("reports", `select sr.*,m.name,sr.base+sr.rate*(totals->>'hookahs')::bigint+sr.tea_rate*(totals->>'paid_teas')::bigint as earned from shift_report sr left join member m on sr.worker=m.id where day between $1 and $2 and starts<=now() and (sr.worker=$3 or $4) order by starts desc`, f, t, u.ID, u.manager())
 		list("payments", `select l.*,m.name,l.created+interval '10 minutes'>clock_timestamp() as editable from ledger l join member m on m.id=employee where (employee=$1 or $2) and (created at time zone $3)::date between $4 and $5 order by l.id desc`, u.ID, u.manager(), a.loc.String(), f, t)
 		list("supplies", `select s.*,m.name from supplies s join member m on m.id=employee where (employee=$1 or $2) and (created at time zone $3)::date between $4 and $5 order by s.id desc`, u.ID, u.manager(), a.loc.String(), f, t)

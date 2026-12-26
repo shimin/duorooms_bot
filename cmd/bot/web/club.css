@@ -586,3 +586,126 @@ input:focus-visible {
   padding-left: 12px;
   font-size: 14px;
 }
+.roster > .row {
+  margin: 16px 0;
+}
+.roster .item p {
+  margin: 3px 0;
+  font-size: 14px;
+}
+.roster .item b {
+  font-size: 19px;
+}
+.worker-status {
+  color: var(--accent);
+  background: #303927;
+  display: inline-block;
+  padding: 4px 10px;
+  border-radius: 20px;
+  font-size: 13px;
+  margin-left: 6px;
+}
+.worker-status.paused {
+  color: var(--clay);
+  background: #412d26;
+}
+#roster-dialog {
+  width: min(600px, 96vw);
+  max-height: 94dvh;
+  border: 1px solid var(--line);
+  border-radius: var(--r);
+  padding: clamp(14px, 3vw, 26px);
+  color: var(--ink);
+  background: var(--panel);
+}
+#roster-dialog::backdrop {
+  background: #080b09c9;
+}
+#roster-dialog form {
+  margin: 0;
+}
+#roster-dialog h2,
+#roster-dialog p {
+  margin: 0;
+}
+#roster-dialog [role='alert']:empty {
+  display: none;
+}
+.work-days {
+  max-height: min(390px, 40dvh);
+  overflow: auto;
+  overscroll-behavior: contain;
+  border-block: 1px solid var(--line);
+}
+.work-day {
+  display: grid;
+  grid-template-columns: minmax(50px, 0.65fr) repeat(2, minmax(0, 1.5fr));
+  align-items: center;
+  gap: 6px;
+  padding: 5px 0;
+  font-size: 14px;
+  font-weight: 600;
+}
+.work-day > div {
+  text-transform: capitalize;
+}
+.work-slot {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  padding: 10px 6px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  cursor: pointer;
+  font-size: 13px;
+  background: #181b18;
+  font-variant-numeric: tabular-nums;
+}
+.work-slot input[type='checkbox'] {
+  margin: 0;
+  flex: 0 0 17px;
+  height: 17px;
+}
+.work-slot strong {
+  display: block;
+  color: var(--ink);
+  font-size: 15px;
+}
+.work-slot.vacant strong {
+  color: var(--accent);
+}
+.work-slot:has(:checked) {
+  background: #303927;
+  border-color: var(--accent);
+}
+.work-slot:focus-within {
+  outline: 1px solid var(--clay);
+}
+.work-summary {
+  font-weight: 600;
+}
+.work-actions {
+  display: flex;
+  gap: 10px;
+}
+.work-actions button[type='submit'] {
+  flex: 1;
+}
+.requests {
+  border: 1px solid var(--accent);
+}
+@media (max-width: 480px) {
+  .work-slot {
+    font-size: 12px;
+    gap: 4px;
+    padding: 8px 4px;
+  }
+  .work-day {
+    font-size: 12px;
+    gap: 4px;
+  }
+  .work-actions button {
+    padding: 10px;
+    font-size: 14px;
+  }
+}

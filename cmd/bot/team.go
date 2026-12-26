@@ -39,11 +39,37 @@ func (a *App) team(tx *sql.Tx, u User, b Action, now time.Time) error {
 			}
 		}
 		return exec(tx, "insert into settings values('channel',$1) on conflict(key) do update set val=$1", fmt.Sprint(b.PS))
+	case "pause", "resume", "hire":
+		return a.roster(tx, u, b)
+	case "confirmShift":
+		return confirmShift(tx, u, b)
 	case "role":
 		if u.Role != "owner" || b.UID == u.ID {
 			return denied
 		}
-		return exec(tx, "update member set role=$1 where id=$2 and registered is not null", b.Value, b.UID)
+		if b.Value == "staff" {
+			var role string
+			if tx.QueryRow("select role from member where id=$1", b.UID).Scan(&role) != nil {
+				return denied
+			}
+			if role == "guest" {
+				b.Op = "hire"
+				return a.roster(tx, u, b)
+			}
+		}
+		if b.Value == "guest" || b.Value == "dj" {
+			var scheduled bool
+			if e := tx.QueryRow("select exists(select from shifts where worker=$1 and ends>now() and closed is null)", b.UID).Scan(&scheduled); e != nil {
+				return e
+			}
+			if scheduled {
+				return problem("Сначала освободите будущие смены и завершите текущую")
+			}
+			if _, e := tx.Exec("update shifts set swap_to=null, swap_shift=null where swap_to=$1", b.UID); e != nil {
+				return e
+			}
+		}
+		return exec(tx, "update member set role=$1,paused=case when $1 in ('guest','dj') then false else paused end where id=$2 and registered is not null", b.Value, b.UID)
 	case "tier", "rates":
 		if !u.manager() {
 			return denied
@@ -59,16 +85,23 @@ func (a *App) team(tx *sql.Tx, u User, b Action, now time.Time) error {
 		if !u.manager() {
 			return denied
 		}
-		return assign(tx, b.ID, b.UID)
+		if b.UID <= 0 {
+			return denied
+		}
+		var revision int64
+		if err := tx.QueryRow("select revision from shifts where id=$1", b.ID).Scan(&revision); err != nil || b.Revision != revision {
+			return staleRoster
+		}
+		return a.assign(tx, b.ID, b.UID, false)
 	case "swap":
-		if !u.staff() || b.UID == u.ID {
+		if !u.staff() || u.Paused || b.UID == u.ID {
 			return denied
 		}
 		return exec(tx, `update shifts set swap_to=$2,swap_shift=nullif($4::bigint,0) where id=$1 and worker=$3 and starts>now()
  and ($4=0 or exists(select from shifts where id=$4 and worker=$2 and starts>now()))
- and exists(select from member where id=$2 and registered is not null and role in ('admin','owner','staff'))`, b.ID, b.UID, u.ID, b.Other)
+ and exists(select from member where id=$2 and registered is not null and not paused and role in ('admin','owner','staff'))`, b.ID, b.UID, u.ID, b.Other)
 	case "take":
-		if !u.staff() {
+		if !u.staff() || u.Paused {
 			return denied
 		}
 		var id, other, original int64
@@ -80,15 +113,15 @@ func (a *App) team(tx *sql.Tx, u User, b Action, now time.Time) error {
 			if tx.QueryRow("select worker=$1 from shifts where id=$2", id, other).Scan(&valid) != nil || !valid {
 				return denied
 			}
-			if e := assign(tx, other, original); e != nil {
+			if e := a.assign(tx, other, original, true); e != nil {
 				return e
 			}
 		}
-		return assign(tx, b.ID, id)
+		return a.assign(tx, b.ID, id, true)
 	case "intro":
 		return savePost(tx, u, b)
 	case "close":
-		if !u.staff() {
+		if !u.staff() && u.Role != "staff" {
 			return denied
 		}
 		var slot int
@@ -151,20 +184,6 @@ func (a *App) team(tx *sql.Tx, u User, b Action, now time.Time) error {
 		return e
 	}
 	return denied
-}
-func assign(tx *sql.Tx, id, worker int64) error {
-	var same bool
-	if err := tx.QueryRow("select coalesce(worker=$2,false) from shifts where id=$1 and starts>now()", id, worker).Scan(&same); err != nil {
-		return denied
-	}
-	if same {
-		return nil
-	}
-	if _, e := tx.Exec("update jobs set state='cancelled' where key like $1 and state='pending'", fmt.Sprintf("post:%d:%%", id)); e != nil {
-		return e
-	}
-	return exec(tx, `update shifts s set worker=m.id,swap_to=null,swap_shift=null,custom_post=false,approved=false,photo='',intro='',link=''
- from member m where s.id=$1 and s.starts>now() and m.id=$2 and m.role in ('staff','admin','owner') and m.registered is not null`, id, worker)
 }
 func job(tx *sql.Tx, key string, to int64, body any, due time.Time) error {
 	data, e := json.Marshal(body)

@@ -51,7 +51,9 @@ func init() {
  (101,'Аня','guest','base',now()),(102,'Миша','guest','top',now()),(103,'Ева','guest','vip',now()),
  (104,'Лена','staff','base',now()),(105,'Дима','admin','base',now()),(106,'Саша','owner','base',now()),(107,'Алиса','dj','base',now())
  on conflict do nothing;
- update shifts set worker=104 where worker is null and closed is null;
+ with initial_roster as (insert into settings values('demo-roster-v1','1') on conflict do nothing returning key)
+ update shifts set worker=104 where worker is null and closed is null and revision=0
+ and exists(select from initial_roster) and exists(select from member where id=104 and not paused and role='staff');
  with first_seed as (insert into settings values('demo-trade-v1','1') on conflict do nothing returning key)
  update shifts set worker=105 where exists(select from first_seed) and id in (
  select s.id from shifts s where s.worker=104 and s.starts>now()+interval '12 hours'

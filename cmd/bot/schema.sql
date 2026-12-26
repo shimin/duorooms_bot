@@ -127,6 +127,9 @@ CREATE OR REPLACE VIEW shift_report AS
 ALTER TABLE jobs ADD COLUMN IF NOT EXISTS fingerprint text;
 CREATE TABLE IF NOT EXISTS oauth_requests(state text PRIMARY KEY,session text REFERENCES sessions(digest) ON DELETE CASCADE,verifier text,expires timestamptz);
 CREATE TABLE IF NOT EXISTS yandex_login(session text PRIMARY KEY REFERENCES sessions(digest) ON DELETE CASCADE,login text NOT NULL);
+ALTER TABLE member ADD COLUMN IF NOT EXISTS paused boolean NOT NULL DEFAULT false;
+ALTER TABLE shifts ADD COLUMN IF NOT EXISTS revision bigint NOT NULL DEFAULT 0;
+ALTER TABLE shifts ADD COLUMN IF NOT EXISTS confirmed_at timestamptz;
 ALTER TABLE shifts ADD COLUMN IF NOT EXISTS swap_shift bigint REFERENCES shifts;
 CREATE TABLE IF NOT EXISTS dj_lease (
  singleton boolean PRIMARY KEY DEFAULT true CHECK(singleton),

@@ -180,11 +180,19 @@ function render() {
     esc(u.name) + ' · ' + (u.role === 'guest' ? labels[u.tier] : roles[u.role])
   const tabs = ['book', 'menu', 'songs', 'profile']
   if (S.staff) tabs.push('floor', 'shifts', 'reports', 'supply')
+  if (!S.staff && u.role === 'staff') tabs.push('shifts', 'reports')
   if (S.manage) tabs.push('team')
   if (S.dj) tabs.push('music')
   tab =
     location.hash.slice(1) ||
-    (path === '/music' ? 'music' : path === '/staff' ? 'floor' : 'book')
+    (path === '/music'
+      ? 'music'
+      : path === '/staff'
+        ? u.paused && !S.staff
+          ? 'shifts'
+          : 'floor'
+        : 'book')
+  if (tab === 'floor' && !S.staff && u.paused) tab = 'shifts'
   $('nav').innerHTML = tabs
     .map(
       (t) =>
@@ -549,7 +557,7 @@ function swapChoices(uid, other) {
 
 function swapForm(x) {
   const available = new Set(S.shifts.filter(upcoming).map((s) => s.worker))
-  const colleagues = workers()
+  const colleagues = activeWorkers()
     .filter((p) => p.id !== S.me.id)
     .sort((a, b) => Number(available.has(b.id)) - Number(available.has(a.id)))
   if (!colleagues.length)
@@ -612,6 +620,10 @@ function shiftCard(x) {
   const mine = x.worker === S.me.id,
     future = upcoming(x)
   let edit = ''
+  if (future && x.worker && x.revision)
+    edit += text(
+      x.confirmed_at ? '✓ Смена подтверждена' : 'Ждём подтверждения смены',
+    )
   if (future && x.swap_to === S.me.id) {
     const other = S.shifts.find(
       (s) => s.id === x.swap_shift && s.worker === S.me.id && upcoming(s),
@@ -632,11 +644,14 @@ function shiftCard(x) {
       opts(
         'Сотрудник',
         'uid',
-        workers().map((p) => [p.id, p.name]),
+        [
+          ...(!x.worker ? [['', 'Выберите сотрудника']] : []),
+          ...activeWorkers().map((p) => [p.id, p.name]),
+        ],
         x.worker,
       ),
       'Назначить',
-      { id: x.id },
+      { id: x.id, revision: x.revision },
     )
   if (future && mine)
     edit += '<h4>Обмен сменами</h4>' + swapForm(x) + announcement(x)
@@ -660,6 +675,7 @@ function shiftCard(x) {
 }
 
 function shifts() {
+  if (!S.staff) return pausedSchedule()
   const first = Date.parse(S.today) + week * 604800000
   const days = new Map()
   for (const x of S.shifts) {
@@ -669,10 +685,13 @@ function shifts() {
     days.get(x.day).push(x)
   }
   return stack(
-    row(
-      week ? button('← Назад', 'week', { id: -1 }) : '',
-      week < 5 ? button('Следующие 7 дней →', 'week', { id: 1 }) : '',
-    ) +
+    (S.me.paused
+      ? text('Работа в сменах на паузе. Начатую смену можно завершить.')
+      : assignmentRequests()) +
+      row(
+        week ? button('← Назад', 'week', { id: -1 }) : '',
+        week < 5 ? button('Следующие 7 дней →', 'week', { id: 1 }) : '',
+      ) +
       [...days]
         .map(([day, shifts]) => {
           const d = new Date(day)
@@ -894,61 +913,280 @@ function supply() {
       ),
   )
 }
+const activeWorkers = () => workers().filter((p) => !p.paused)
+const futureWork = (uid) =>
+  S.shifts.filter((s) => s.worker === uid && upcoming(s))
+const pick = ({ id, revision }) => ({ id, revision })
+
+function rosterPanel() {
+  const people = workers().sort((a, b) => Number(a.paused) - Number(b.paused))
+  const canHire =
+    S.me.role === 'owner' && S.people.some((p) => p.role === 'guest')
+  return card(
+    'Работа в сменах',
+    row(
+      text(
+        'В работе · ' +
+          activeWorkers().length +
+          '　На паузе · ' +
+          people.filter((p) => p.paused).length,
+      ),
+      canHire
+        ? button(
+            '＋ Добавить кальянщика',
+            'editRoster',
+            { value: 'hire' },
+            'add-worker',
+          )
+        : '',
+    ) +
+      list(people, (p) => {
+        const work = futureWork(p.id)
+        const pending = work.filter((s) => s.revision && !s.confirmed_at).length
+        const canChange = S.me.role === 'owner' || p.role === 'staff'
+        const next = work.length
+          ? 'Ближайшая · ' + shiftTitle(work[0])
+          : 'Предстоящих смен нет'
+        return row(
+          '<b>' +
+            esc(p.name) +
+            '</b> <span class="worker-status ' +
+            (p.paused ? 'paused' : '') +
+            '">' +
+            (p.paused ? 'На паузе' : 'В работе') +
+            '</span>' +
+            text(
+              roles[p.role] +
+                (p.paused ? '' : ' · Смен впереди — ' + work.length) +
+                (pending ? ' · Ждём ответа — ' + pending : ''),
+            ) +
+            (p.paused ? '' : text(next)),
+          canChange
+            ? button(
+                p.paused ? 'Вернуть в работу' : 'Поставить на паузу',
+                'editRoster',
+                { uid: p.id, value: p.paused ? 'resume' : 'pause' },
+                p.paused ? '' : 'muted',
+              )
+            : '',
+        )
+      }) +
+      '<dialog id="roster-dialog" aria-labelledby="roster-title"></dialog>',
+    'roster',
+  )
+}
+
+function shiftPicker() {
+  const days = new Map()
+  for (const s of S.shifts.filter(upcoming)) {
+    if (!days.has(s.day)) days.set(s.day, [])
+    days.get(s.day)[s.slot - 1] = s
+  }
+  const cell = (s) =>
+    s
+      ? `<label class="work-slot ${s.worker ? '' : 'vacant'}">
+    <input type="checkbox" name="picked" value="${s.id}">
+    <span>${shiftTime(s)}<strong>${esc(s.name || 'Свободно')}</strong></span></label>`
+      : '<span></span>'
+  return (
+    text(
+      'Можно выбрать обе смены подряд или назначить их позже. Каждую смену сотрудник подтверждает отдельно.',
+    ) +
+    '<div class="work-days">' +
+    [...days]
+      .map(([day, slots]) => {
+        const d = new Date(day)
+        const weekday = d.toLocaleDateString('ru-RU', {
+          weekday: 'short',
+          timeZone: 'Europe/Moscow',
+        })
+        return `<div class="work-day"><div class="${[0, 5, 6].includes(d.getUTCDay()) ? 'warn' : ''}">${weekday}<br>${date(day, false)}</div>${cell(slots[0])}${cell(slots[1])}</div>`
+      })
+      .join('') +
+    '</div><div class="work-summary" aria-live="polite">Смен выбрано — 0</div>'
+  )
+}
+
+function selectedWork(form) {
+  const ids = new Set(new FormData(form).getAll('picked').map(Number))
+  return S.shifts.filter((x) => ids.has(x.id))
+}
+
+function editRoster({ value: op, uid }) {
+  const dialog = $('#roster-dialog')
+  const person = S.people.find((p) => p.id === uid)
+  const title = {
+    hire: 'Добавить кальянщика',
+    resume: 'Вернуть в работу',
+    pause: 'Поставить на паузу',
+  }[op]
+  const name = person && op !== 'hire' ? ' · ' + esc(person.name) : ''
+  const data = { op, uid }
+  let fields = ''
+  if (op === 'pause') {
+    const work = futureWork(uid)
+    data.shifts = work.map(pick)
+    fields =
+      text(
+        'Начатая смена, ставки и история выплат сохранятся. Сотрудник исчезнет из списков назначения и обмена.',
+      ) +
+      (person.role === 'staff'
+        ? ''
+        : text('Права управления останутся у сотрудника.')) +
+      '<b>Предстоящих смен — ' +
+      work.length +
+      '</b>'
+    if (work.length)
+      fields +=
+        '<div class="work-days">' +
+        work
+          .map((s) => '<div class="item">' + shiftTitle(s) + '</div>')
+          .join('') +
+        '</div>' +
+        opts('Что сделать с этими сменами', 'other', [
+          ['', 'Выберите действие'],
+          [0, 'Освободить для назначения'],
+          ...activeWorkers()
+            .filter((p) => p.id !== uid)
+            .map((p) => [p.id, 'Передать все · ' + p.name]),
+        ]) +
+        text(
+          'Заявки на обмен и запланированные анонсы прежнего сотрудника отменятся.',
+        )
+  } else {
+    if (op === 'hire') {
+      const guests = S.people.filter((p) => p.role === 'guest')
+      const names = new Map()
+      for (const p of guests) names.set(p.name, (names.get(p.name) || 0) + 1)
+      fields =
+        opts(
+          'Зарегистрированный гость',
+          'uid',
+          [
+            ['', 'Выберите гостя'],
+            ...guests.map((p) => [
+              p.id,
+              names.get(p.name) > 1 ? p.name + ' · ' + p.id : p.name,
+            ]),
+          ],
+          uid,
+        ) + text('Гость получит роль кальянщика.')
+    }
+    fields += shiftPicker()
+  }
+  dialog.innerHTML =
+    '<form data-form="' +
+    esc(JSON.stringify(data)) +
+    '"><h2 id="roster-title">' +
+    title +
+    name +
+    '</h2>' +
+    fields +
+    '<div role="alert" class="warn"></div><div class="work-actions"><button type="button" class="muted" data-action="' +
+    esc(JSON.stringify({ op: 'cancelRoster' })) +
+    '">Отмена</button><button type="submit">' +
+    title +
+    '</button></div></form>'
+  dialog.showModal()
+}
+
+function pausedSchedule() {
+  return card(
+    'Работа на паузе',
+    text(
+      'Новые смены и обмены отключены. История и выплаты доступны в отчётах.',
+    ) +
+      S.shifts
+        .map((x) =>
+          row(
+            text(shiftTitle(x)),
+            button('Закрыть смену', 'close', { id: x.id }),
+          ),
+        )
+        .join(''),
+  )
+}
+
+function assignmentRequests() {
+  const pending = futureWork(S.me.id).filter(
+    (s) => s.revision && !s.confirmed_at,
+  )
+  if (!pending.length) return ''
+  return card(
+    'Подтвердите смены',
+    list(pending, (s) =>
+      row(
+        shiftTitle(s),
+        button(
+          'Подтвердить',
+          'confirmShift',
+          { id: s.id, revision: s.revision },
+          '',
+        ),
+      ),
+    ),
+    'requests',
+  )
+}
+
 function team() {
   const enabled = S.channel[0].enabled
   return stack(
-    grid(
-      card(
-        'Канал анонсов',
-        text('@komnatyroom · ' + (enabled ? 'подключён' : 'отключён')) +
-          text('Выдайте боту права на публикацию и редактирование сообщений.') +
-          button(enabled ? 'Отключить' : 'Проверить и включить', 'channel', {
-            ps: !enabled,
-          }),
-      ) +
+    rosterPanel() +
+      grid(
         card(
-          'Цены',
-          form(
-            'tier',
-            person(S.people) +
-              opts('Категория', 'value', [
-                ['base', 'Клиент'],
-                ['top', 'Top'],
-                ['vip', 'VIP'],
-              ]) +
-              text(
-                'Только VIP. Пустые поля сохранят стандартные 700 ₽ и 0 ₽.',
-              ) +
-              ['amount', 'rate']
-                .map((k, i) =>
-                  rub(i ? 'Чай' : 'Кальян', k).replace('required', ''),
-                )
-                .join(''),
-            'Сохранить',
-          ),
+          'Канал анонсов',
+          text('@komnatyroom · ' + (enabled ? 'подключён' : 'отключён')) +
+            text(
+              'Выдайте боту права на публикацию и редактирование сообщений.',
+            ) +
+            button(enabled ? 'Отключить' : 'Проверить и включить', 'channel', {
+              ps: !enabled,
+            }),
         ) +
-        (S.me.role === 'owner'
-          ? card(
-              'Доступ',
-              form(
-                'role',
-                person(S.people.filter((x) => x.id !== S.me.id)) +
-                  opts('Роль', 'value', Object.entries(roles)),
-                'Назначить роль',
-              ),
-            )
-          : '') +
-        (S.notify
-          ? card(
-              'Уведомления',
-              form(
-                'notify',
-                field('Текст для подписчиков', 'text'),
-                'Разослать',
-              ),
-            )
-          : ''),
-    ) +
+          card(
+            'Цены',
+            form(
+              'tier',
+              person(S.people) +
+                opts('Категория', 'value', [
+                  ['base', 'Клиент'],
+                  ['top', 'Top'],
+                  ['vip', 'VIP'],
+                ]) +
+                text(
+                  'Только VIP. Пустые поля сохранят стандартные 700 ₽ и 0 ₽.',
+                ) +
+                ['amount', 'rate']
+                  .map((k, i) =>
+                    rub(i ? 'Чай' : 'Кальян', k).replace('required', ''),
+                  )
+                  .join(''),
+              'Сохранить',
+            ),
+          ) +
+          (S.me.role === 'owner'
+            ? card(
+                'Доступ',
+                form(
+                  'role',
+                  person(S.people.filter((x) => x.id !== S.me.id)) +
+                    opts('Роль', 'value', Object.entries(roles)),
+                  'Назначить роль',
+                ),
+              )
+            : '') +
+          (S.notify
+            ? card(
+                'Уведомления',
+                form(
+                  'notify',
+                  field('Текст для подписчиков', 'text'),
+                  'Разослать',
+                ),
+              )
+            : ''),
+      ) +
       grid(
         S.rates
           .map((p) =>
@@ -1146,6 +1384,26 @@ async function run(b) {
   if (busy) return
   busy = true
   try {
+    if (b.op === 'editRoster') return editRoster(b)
+    if (b.op === 'cancelRoster') return $('#roster-dialog').close()
+    if (
+      b.op === 'role' &&
+      b.value === 'staff' &&
+      S.people.some((p) => p.id === b.uid && p.role === 'guest')
+    )
+      return editRoster({ value: 'hire', uid: b.uid })
+    if (b.op === 'pause' && b.other && b.shifts.length > 1) {
+      const replacement = S.people.find((p) => p.id === b.other)
+      if (
+        !confirm(
+          'Передать все смены сотруднику «' +
+            replacement.name +
+            '»? Запросов на подтверждение — ' +
+            b.shifts.length,
+        )
+      )
+        return
+    }
     if (b.op === 'yandex') {
       location.assign(await request('/api/yandex', {}))
       return
@@ -1205,6 +1463,8 @@ async function run(b) {
         payload.append('picture', picture)
         await request('/api/action', payload)
       } else await request('/api/action', b)
+      if (['pause', 'hire', 'resume'].includes(b.op))
+        $('#roster-dialog')?.close()
       if (b.op === 'logout') {
         connected = false
         player.pause()
@@ -1215,19 +1475,28 @@ async function run(b) {
         return login()
       }
       reschedule = 0
-      notify(
-        b.op === 'intro'
-          ? b.ps
-            ? demo
-              ? 'Анонс сохранён. В демо рассылка отключена'
-              : 'Анонс сохранён'
-            : 'Черновик сохранён без публикации'
-          : 'Готово',
-      )
+      if (['pause', 'hire', 'resume'].includes(b.op))
+        notify(
+          b.op === 'pause'
+            ? 'Работа в сменах приостановлена'
+            : 'Сотрудник в работе. Назначено смен — ' + b.shifts.length,
+        )
+      else
+        notify(
+          b.op === 'intro'
+            ? b.ps
+              ? demo
+                ? 'Анонс сохранён. В демо рассылка отключена'
+                : 'Анонс сохранён'
+              : 'Черновик сохранён без публикации'
+            : 'Готово',
+        )
     }
     await load()
   } catch (e) {
-    notify(e.message)
+    const error = $('#roster-dialog[open] [role=alert]')
+    if (error) error.textContent = e.message
+    else notify(e.message)
   } finally {
     busy = false
   }
@@ -1246,6 +1515,14 @@ document.addEventListener('click', async (e) => {
 })
 view.addEventListener('change', (e) => {
   if (tab === 'book' && e.target.name !== 'desk') available()
+  if (e.target.name === 'picked') {
+    const selected = selectedWork(e.target.form)
+    const taken = selected.filter((s) => s.worker)
+    e.target.form.querySelector('.work-summary').textContent =
+      'Смен выбрано — ' +
+      selected.length +
+      (taken.length ? ' · С заменой — ' + taken.length : '')
+  }
   if (tab !== 'shifts') return
   const input = e.target,
     form = input.form
@@ -1270,6 +1547,7 @@ view.addEventListener('submit', (e) => {
   const form = e.target,
     b = JSON.parse(form.dataset.form)
   for (const [k, v] of new FormData(form)) {
+    if (k === 'picked') continue
     if (k === 'ps') {
       b.ps = true
       continue
@@ -1281,6 +1559,19 @@ view.addEventListener('submit', (e) => {
     b[k] = ['other', 'id', 'uid', 'desk', 'seats', 'qty'].includes(k)
       ? Number(v)
       : v
+  }
+  if (b.op === 'hire' || b.op === 'resume') {
+    const selected = selectedWork(form)
+    const taken = selected.filter((s) => s.worker)
+    if (
+      taken.length &&
+      !confirm(
+        'Заменить назначенных сотрудников?\n' +
+          taken.map((s) => shiftTitle(s) + ' · ' + s.name).join('\n'),
+      )
+    )
+      return
+    b.shifts = selected.map(pick)
   }
   run(b)
 })
