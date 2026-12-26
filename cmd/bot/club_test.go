@@ -143,9 +143,10 @@ func TestLedger(t *testing.T) {
 }
 func TestRegister(t *testing.T) {
 	a := testApp(t)
+	a.cfg.Club.PhoneRegistration = true
 	a.cfg.Club.Consent = "demo"
 	a.cfg.Club.Policy = "demo"
-	m := &tbot.Message{Chat: &tbot.Chat{ID: 99, Type: tbot.ChatTypePrivate}, From: &tbot.User{ID: 99, FirstName: "Test"}, Text: "Согласен · " + digest("demo")[:12]}
+	m := &tbot.Message{Chat: &tbot.Chat{ID: 99, Type: tbot.ChatTypePrivate}, From: &tbot.User{ID: 99, FirstName: "Test"}, Text: "Согласен · " + a.cfg.documentVersion()[:12]}
 	check(t, a.ServeUpdate(&tbot.Update{ID: 11, Message: m}))
 	m.Text = ""
 	m.Contact = &tbot.Contact{UserID: 1, PhoneNumber: "00000000000"}

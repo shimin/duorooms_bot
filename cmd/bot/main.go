@@ -43,7 +43,8 @@ type Config struct {
 		Owners                               []int64
 		Closing                              []string // Monday through Sunday
 		Promotions                           bool
-		MediaMB                              int `yaml:"media_mb"`
+		PhoneRegistration                    bool `yaml:"phone_registration"`
+		MediaMB                              int  `yaml:"media_mb"`
 	}
 }
 type App struct {
@@ -178,20 +179,8 @@ func (a *App) router() http.Handler {
 	m.HandleFunc("GET /build-info", func(w http.ResponseWriter, r *http.Request) {
 		reply(w, map[string]string{"git_hash": GitHash, "build_date": BuildDate})
 	})
-	for _, path := range []string{"policy", "consent"} {
-		m.HandleFunc("GET /"+path, func(w http.ResponseWriter, r *http.Request) {
-			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-			s := a.cfg.Club.Policy
-			if path == "consent" {
-				s = a.cfg.Club.Consent
-			}
-			if s == "" {
-				http.Error(w, "Документ пока не опубликован", 503)
-				return
-			}
-			fmt.Fprint(w, s)
-		})
-	}
+	m.HandleFunc("GET /policy", a.document("Политика обработки персональных данных", a.cfg.Club.Policy))
+	m.HandleFunc("GET /consent", a.document("Согласие на обработку персональных данных", a.cfg.Club.Consent))
 	for _, path := range []string{"", "app", "staff", "music", "club.css", "club.js"} {
 		route := path
 		if route == "" {
@@ -206,9 +195,6 @@ func (a *App) router() http.Handler {
 				name = "panel.html"
 			}
 			data, _ := files.ReadFile("web/" + name)
-			if name == "index.html" && (a.cfg.Club.Policy == "" || a.cfg.Club.Consent == "") {
-				data = []byte(strings.ReplaceAll(string(data), `<a href="/policy">Политика</a> · <a href="/consent">Согласие</a>`, "Тестовый доступ · без сбора телефонов"))
-			}
 			if name == "club.js" {
 				data = []byte(strings.ReplaceAll(string(data), "__BOT__", target))
 			}
@@ -217,7 +203,8 @@ func (a *App) router() http.Handler {
 			}
 			if strings.HasSuffix(name, ".html") {
 				w.Header().Set("Content-Type", "text/html; charset=utf-8")
-				fmt.Fprint(w, strings.ReplaceAll(string(data), "__BOT__", target))
+				page := strings.NewReplacer("__BOT__", target, "__DOCUMENTS__", a.cfg.documentLinks()).Replace(string(data))
+				fmt.Fprint(w, page)
 				return
 			}
 			if name == "club.css" {

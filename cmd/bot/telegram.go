@@ -129,7 +129,7 @@ func (a *App) ServeUpdate(up *tbot.Update) error {
 		}
 		return send("Согласие отозвано. Телефон удалён, рассылка отключена. Для регистрации — /start.", object{"remove_keyboard": true})
 	}
-	if v, ok := strings.CutPrefix(m.Text, "/start table_"); ok && (registered || c.Consent != "" && c.Policy != "") {
+	if v, ok := strings.CutPrefix(m.Text, "/start table_"); ok && (registered || a.cfg.canRegister()) {
 		if n, err := strconv.Atoi(v); err == nil && n >= 1 && n <= 11 {
 			if _, err = tx.Exec("insert into table_hint values($1,$2,now()+interval '30 minutes') on conflict(uid) do update set desk=$2,expires=excluded.expires", id, n); err != nil {
 				return err
@@ -137,10 +137,17 @@ func (a *App) ServeUpdate(up *tbot.Update) error {
 		}
 	}
 	if !registered {
-		if c.Consent == "" || c.Policy == "" {
-			return send("Две комнаты · Чебоксары\nРегистрация пока закрыта. Бронь по телефону 37-62-18. Строго 18+.", nil)
+		if !a.cfg.canRegister() {
+			msg := "Две комнаты · Чебоксары\nРегистрация пока закрыта. Бронь по телефону 37-62-18. Строго 18+."
+			if strings.TrimSpace(c.Policy) != "" {
+				msg += "\nПолитика — " + c.URL + "/policy"
+			}
+			if strings.TrimSpace(c.Consent) != "" {
+				msg += "\nСогласие — " + c.URL + "/consent"
+			}
+			return send(msg, object{"remove_keyboard": true})
 		}
-		version := digest(c.Consent)
+		version := a.cfg.documentVersion()
 		if m.Text == "Мне есть 18 лет" {
 			return send("Ознакомьтесь с отдельным согласием на обработку персональных данных\n"+c.URL+"/consent\nПолитика — "+c.URL+"/policy\nОтзыв согласия — /revoke", keyboard([]object{button("Согласен · " + version[:12]), button("Отказаться")}))
 		}
