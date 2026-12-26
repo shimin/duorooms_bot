@@ -53,7 +53,9 @@ func GetRouter(
 	if err != nil {
 		return nil, err
 	}
-	r.GET("/admin*", adminPageHandler)
+	r.GET("/admin", adminPageHandler)
+	r.GET("/admin/", adminPageHandler)
+	r.GET("/admin/*", adminPageHandler)
 
 	r.Group("/api/v1", func() {
 		r.GET("/dashboard", viewDashboard(db))
