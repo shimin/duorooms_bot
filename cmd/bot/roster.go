@@ -97,6 +97,9 @@ func (a *App) assign(tx *sql.Tx, id, worker int64, accepted bool) error {
 	if _, err := tx.Exec("update shifts set swap_to=null,swap_shift=null where swap_shift=$1", id); err != nil {
 		return err
 	}
+	if _, err := tx.Exec("delete from calendar_posts where shift_id=$1", id); err != nil {
+		return err
+	}
 	var rev int64
 	if err := tx.QueryRow(`update shifts set worker=nullif($2::bigint,0),swap_to=null,swap_shift=null,
    revision=revision+1,confirmed_at=case when $3 then now() end,

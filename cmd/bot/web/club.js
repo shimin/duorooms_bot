@@ -631,6 +631,21 @@ function announcement(x) {
   )
 }
 
+function publishedAnnouncement(post) {
+  if (!post) return ''
+  const author = esc(post.author)
+  const profile = /^https:\/\/(t\.me|(?:www\.)?instagram\.com)\//.test(
+    post.link,
+  )
+    ? `<a href="${esc(post.link)}" target="_blank" rel="noopener noreferrer">${author} ↗</a>`
+    : author
+  return `<article class="published-post" aria-label="Опубликованный анонс">
+    <img loading="lazy" src="${esc(post.photo)}" alt="Фото к анонсу · ${author}">
+    <div class="post-copy">${esc(post.intro)}</div>
+    <div class="post-footer">${profile}<br>Бронь: 37-62-18<br>Строго 18+</div>
+  </article>`
+}
+
 function shiftCard(x) {
   const mine = x.worker === S.me.id,
     future = upcoming(x)
@@ -670,6 +685,13 @@ function shiftCard(x) {
     )
   if (future && mine)
     edit += '<h4>Обмен сменами</h4>' + swapForm(x) + announcement(x)
+  if (demo && future && mine && x.approved)
+    edit += button(
+      'Опубликовать в демо',
+      'publishDemo',
+      { id: x.id, revision: x.revision },
+      'muted demo-publish',
+    )
   if (!future && !x.closed && (mine || S.manage))
     edit += button('Закрыть смену', 'close', { id: x.id })
   const status = x.closed
@@ -684,7 +706,9 @@ function shiftCard(x) {
     row(
       text((x.slot === 1 ? 'День' : 'Вечер') + ' · ' + shiftTime(x)),
       status ? tag(status) : '',
-    ) + edit,
+    ) +
+      publishedAnnouncement(x.publication) +
+      edit,
     'shift',
   )
 }
@@ -701,7 +725,9 @@ function calendarDay(day, slots, late) {
   if (!slots) return `<span class="no-schedule">${num}</span>`
   const current = day === S.calendarToday,
     selected = day === selectedDay
+  const hasPost = slots.some((s) => s.publication)
   const label =
+    (hasPost ? 'Есть анонс · ' : '') +
     (isEmptyDay(slots) ? 'Добавить день · ' : '') +
     date(day, false) +
     ' · ' +
@@ -715,7 +741,7 @@ function calendarDay(day, slots, late) {
     .join('')
   return `<button type="button" class="cal-day${late ? ' late' : ''}" data-day="${day}"
     aria-label="${esc(label)}" aria-pressed="${selected}" ${current ? 'aria-current="date"' : ''}>
-    <span class="day-number">${num}${confirmed ? '<span title="Обе смены подтверждены">✓</span>' : ''}</span>
+    <span class="day-number">${num}${hasPost ? '<i class="post-mark" title="Есть анонс"></i>' : ''}${confirmed ? '<span title="Обе смены подтверждены">✓</span>' : ''}</span>
     ${isEmptyDay(slots) ? '<span class="add-day">＋ <span>Добавить день</span></span>' : names}</button>`
 }
 
@@ -746,6 +772,7 @@ function calendarGrid(days) {
   return `<section class="calendar" aria-label="Календарь смен">
     <div class="row calendar-top"><h2 aria-live="polite">${monthLabel}</h2><div>${arrow(-1, S.month <= range.first)}<button type="button" class="muted" data-month="0">Сегодня</button>${arrow(1, S.month >= range.last)}</div></div>
     <p>Дневная смена с 12:00, вечерняя с 18:00 · время московское</p>
+    ${S.announcements.length ? '<p class="post-key"><i class="post-mark"></i> Есть анонс · выберите день</p>' : ''}
     <div class="month-grid">${cells}</div></section>`
 }
 
@@ -783,7 +810,8 @@ function dayDetails(slots) {
             ? shiftCard(s)
             : card(
                 esc(shiftName(s)),
-                text((s.slot === 1 ? 'День' : 'Вечер') + ' · ' + shiftTime(s)),
+                text((s.slot === 1 ? 'День' : 'Вечер') + ' · ' + shiftTime(s)) +
+                  publishedAnnouncement(s.publication),
                 'shift',
               ),
         )
@@ -813,11 +841,18 @@ function shifts() {
   const operational = new Map(
     S.staff ? S.shifts.map((s) => [s.day + '/' + s.slot, s]) : [],
   )
+  const published = new Map(
+    S.announcements.map((p) => [p.day + '/' + p.slot, p]),
+  )
   for (const entry of S.calendar) {
     if (!days.has(entry.day)) days.set(entry.day, [])
+    const key = entry.day + '/' + entry.slot
     days
       .get(entry.day)
-      .push(operational.get(entry.day + '/' + entry.slot) || entry)
+      .push({
+        ...(operational.get(key) || entry),
+        publication: published.get(key),
+      })
   }
   if (!days.has(selectedDay))
     selectedDay = days.has(S.calendarToday)
@@ -846,7 +881,7 @@ async function changeCalendar(day, month) {
   busy = true
   try {
     selectedDay = day
-    if (month !== S.month) await load(false, month)
+    if (month !== S.month || !S.staff) await load(false, month)
     else render()
     if (day) {
       const target = $('.day-details')
@@ -1622,7 +1657,9 @@ async function run(b) {
         return login()
       }
       reschedule = 0
-      if (['pause', 'hire', 'resume'].includes(b.op))
+      if (b.op === 'publishDemo')
+        notify('Анонс виден в календаре. В Telegram ничего не отправлено')
+      else if (['pause', 'hire', 'resume'].includes(b.op))
         notify(
           b.op === 'pause'
             ? 'Работа в сменах приостановлена'
@@ -1678,6 +1715,16 @@ document.addEventListener('click', async (e) => {
     return
   }
   run(JSON.parse(target.dataset.action))
+})
+view.addEventListener('input', (e) => {
+  if (!demo || tab !== 'shifts') return
+  const form = e.target.form
+  if (!form?.querySelector('[name=picture]')) return
+  const publish = form.closest('.shift').querySelector('.demo-publish')
+  if (publish) {
+    publish.disabled = true
+    publish.textContent = 'Сначала сохраните изменения'
+  }
 })
 view.addEventListener('change', (e) => {
   if (tab === 'book' && e.target.name !== 'desk') available()

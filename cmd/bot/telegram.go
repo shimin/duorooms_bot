@@ -264,7 +264,10 @@ func (a *App) schedule(now time.Time) error {
           select from shifts s join member m on m.id=s.worker where s.id=split_part(j.key,':',2)::bigint and s.revision=split_part(j.key,':',3)::bigint
           and s.worker=j.recipient and starts>now() and s.confirmed_at is null and m.registered is not null and not m.paused)`,
 		"delete from oauth_requests where expires<now()",
+		`delete from calendar_posts p where not exists(select from published_posts v where v.photo_key=p.photo_key)
+           and not exists(select from jobs j where j.fingerprint=p.fingerprint and j.state in ('sending','pending'))`,
 		`delete from shift_photos p where not exists(select from shifts s where s.photo=p.ref)
+          and not exists(select from calendar_posts c where c.photo=p.ref)
           and not exists(select from jobs j where j.state in ('sending','pending') and j.body->>'photo'=p.ref)`,
 		"update jobs set state='review',body='{}' where state='sending' and claimed<now()-interval '5 minutes'",
 		"update bookings set status='missed' where status='booked' and ends<=now()",
@@ -343,7 +346,9 @@ func (a *App) dispatch() bool {
 		}
 		return true
 	}
-	a.db.Exec("update jobs set state='sent',result=$2,body='{}' where key=$1", key, res.ID)
+	if err := a.completeJob(key, res.ID); err != nil {
+		log.Print("cannot record Telegram delivery")
+	}
 	return true
 }
 
@@ -355,22 +360,25 @@ func (a *App) posts(tx *sql.Tx) error {
 	if e != nil {
 		return e
 	}
-	var id int64
-	var name, intro, photo, link string
-	e = tx.QueryRow(`select s.id,m.name,intro,photo,link from shift_posts s join member m on m.id=s.worker where approved and photo<>'' and intro<>'' and starts>now() and starts<=now()+interval '1 hour'`).Scan(&id, &name, &intro, &photo, &link)
+	var post shiftPost
+	e = post.scan(tx.QueryRow(approvedPostSQL + " and p.starts<=now()+interval '1 hour'"))
 	if e == sql.ErrNoRows {
 		return nil
 	}
 	if e != nil {
 		return e
 	}
-	body, _ := json.Marshal(object{"chat_id": "@komnatyroom", "caption": caption(name, intro, link), "photo": photo})
+	fingerprint, e := post.prepare(tx, a.demo)
+	if e != nil {
+		return e
+	}
+	body, _ := json.Marshal(object{"chat_id": "@komnatyroom", "caption": caption(post.Author, post.Intro, post.Link), "photo": post.Photo})
 	_, e = tx.Exec(`insert into jobs(key,recipient,body,fingerprint)
  select 'post:'||$1::text||':'||r.id,r.id,$2::jsonb,$3 from (
  select id from member where announcements and registered is not null
  union all select 0 where exists(select from settings where key='channel' and val='true')) r
  on conflict(key) do update set state='pending',body=excluded.body||jsonb_strip_nulls(jsonb_build_object('message_id',jobs.result)),
  fingerprint=excluded.fingerprint,due=now() where jobs.state not in ('sending','review') and
- (jobs.fingerprint is distinct from excluded.fingerprint or jobs.state='cancelled')`, strconv.FormatInt(id, 10), body, digest(string(body)))
+ (jobs.fingerprint is distinct from excluded.fingerprint or jobs.state='cancelled')`, strconv.FormatInt(post.ID, 10), body, fingerprint)
 	return e
 }

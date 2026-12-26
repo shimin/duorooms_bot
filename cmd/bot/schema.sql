@@ -159,3 +159,21 @@ LEFT JOIN LATERAL (
  where p.worker=s.worker and p.starts<s.starts and p.approved and p.photo<>'' and p.intro<>''
  order by p.starts desc limit 1
 ) previous ON true;
+
+-- Freeze the version queued for Telegram. Only successfully delivered versions
+-- (or explicitly simulated deliveries in the demo) are visible in the calendar.
+CREATE TABLE IF NOT EXISTS calendar_posts (
+ shift_id bigint NOT NULL REFERENCES shifts ON DELETE CASCADE,
+ revision bigint NOT NULL, fingerprint text NOT NULL,
+ photo_key uuid NOT NULL UNIQUE DEFAULT gen_random_uuid(),
+ author text NOT NULL, intro text NOT NULL, link text NOT NULL, photo text NOT NULL,
+ published_at timestamptz,
+ PRIMARY KEY (shift_id, fingerprint)
+);
+CREATE OR REPLACE VIEW published_posts AS
+ SELECT DISTINCT ON (s.id) s.id, s.day, s.slot, s.worker, p.photo_key,
+ p.author,p.intro,p.link,p.photo,p.published_at
+ FROM calendar_posts p JOIN shifts s ON s.id=p.shift_id AND s.revision=p.revision
+ JOIN member m ON m.id=s.worker AND m.registered IS NOT NULL
+ WHERE p.published_at IS NOT NULL
+ ORDER BY s.id,p.published_at DESC;

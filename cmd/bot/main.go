@@ -46,6 +46,7 @@ type Config struct {
 	}
 }
 type App struct {
+	demo  bool
 	cfg   Config
 	loc   *time.Location
 	db    *sql.DB
@@ -233,6 +234,7 @@ func (a *App) router() http.Handler {
 	m.HandleFunc("GET /api/state", a.auth(a.state))
 	m.HandleFunc("POST /api/action", a.auth(a.action))
 	m.HandleFunc("POST /api/lease", a.auth(a.lease))
+	m.HandleFunc("GET /api/calendar-photo/{key}", a.auth(a.calendarPhoto))
 	m.HandleFunc("GET /api/shift-photo/{id}", a.auth(a.postPhoto))
 	m.HandleFunc("POST /api/upload", a.auth(a.upload))
 	m.HandleFunc("GET /api/audio/{id}", a.auth(a.audio))

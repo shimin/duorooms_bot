@@ -58,6 +58,8 @@ func (a *App) state(w http.ResponseWriter, r *http.Request, u User) {
 	list("calendar", `select s.day,s.slot,s.starts,s.ends,m.name
         from shifts s left join member m on m.id=s.worker and m.registered is not null
         where s.day>=$1::date and s.day<$1::date+interval '1 month' order by s.day,s.slot`, month+"-01")
+	list("announcements", `select day,slot,author,intro,link,'/api/calendar-photo/'||photo_key::text as photo
+        from published_posts where day>=$1::date and day<$1::date+interval '1 month' order by day,slot`, month+"-01")
 	list("preferences", "select announcements from member where id=$1", u.ID)
 	list("desks", "select * from desks where active order by id")
 	list("availability", "select desk,starts,ends,case when uid=$1 then id end as mine from bookings where ends>now() and status in ('booked','seated')", u.ID)

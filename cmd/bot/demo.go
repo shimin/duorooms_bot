@@ -27,7 +27,7 @@ func init() {
 	if e != nil {
 		log.Fatal(e)
 	}
-	a := App{db: db, loc: loc, media: os.Getenv("DEMO_MEDIA")}
+	a := App{demo: true, db: db, loc: loc, media: os.Getenv("DEMO_MEDIA")}
 	if a.media == "" {
 		log.Fatal("missing DEMO_MEDIA")
 	}

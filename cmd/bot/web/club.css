@@ -889,3 +889,59 @@ input:focus-visible {
     font-size: 14px;
   }
 }
+.post-mark {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--clay);
+  flex: none;
+}
+.post-key {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.day-number .post-mark {
+  margin-left: auto;
+}
+[aria-current='date'] .post-mark {
+  background: #9e3b27;
+}
+.published-post {
+  margin: 16px 0;
+  border-top: 1px solid var(--line);
+  padding-top: 16px;
+}
+.published-post img {
+  display: block;
+  width: 100%;
+  max-height: min(64vh, 560px);
+  object-fit: contain;
+  border-radius: 14px;
+  background: #161916;
+}
+.post-copy {
+  white-space: pre-wrap;
+  margin: 14px 0;
+  font-size: 17px;
+  line-height: 1.45;
+}
+.published-post a {
+  color: var(--accent);
+}
+.demo-publish {
+  width: 100%;
+  margin-top: 10px;
+  white-space: normal;
+}
+@media (max-width: 480px) {
+  .day-number .post-mark {
+    width: 5px;
+    height: 5px;
+    margin-left: 1px;
+  }
+  .day-number span {
+    font-size: 10px;
+  }
+}

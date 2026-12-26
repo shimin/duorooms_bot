@@ -135,6 +135,8 @@ func (a *App) team(tx *sql.Tx, u User, b Action, now time.Time) error {
 			}
 		}
 		return a.assign(tx, b.ID, id, true)
+	case "publishDemo":
+		return a.demoPublication(tx, u, b)
 	case "intro":
 		return savePost(tx, u, b)
 	case "close":
