@@ -41,3 +41,5 @@ yarn-error.log
 !cmd/bot/static/
 cmd/bot/static/*
 !cmd/bot/static/keep
+/.demo/
+/club-demo

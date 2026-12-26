@@ -1,0 +1,21 @@
+# Install outside the repository. Never put real credentials in this file.
+postgres:
+  database: duorooms
+  username: duorooms
+  password: ""
+  address: 127.0.0.1:5432
+bot:
+  access_token: ""
+club:
+  zone: Europe/Moscow
+  closing: ["01:00", "01:00", "01:00", "01:00", "03:00", "03:00", "03:00"]
+  owners: []
+  url: https://2k.partyhard.su
+  username: duorooms_bot
+  promotions: false
+  media_mb: 6000
+  policy: ""
+  consent: ""
+yandex:
+  client_id: ""
+  secret: ""

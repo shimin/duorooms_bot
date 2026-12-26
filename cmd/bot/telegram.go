@@ -1,0 +1,342 @@
+package main
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log"
+	"net/http"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/shimin/tbot"
+)
+
+func (a *App) GetLastUpdate() (int64, error) {
+	var offset int64
+	e := a.db.QueryRow("select coalesce((select val::bigint from settings where key='offset'),0)").Scan(&offset)
+	return offset, e
+}
+func (a *App) PutLastUpdate(n int64) error {
+	_, e := a.db.Exec("insert into settings values('offset',$1) on conflict(key) do update set val=excluded.val", strconv.FormatInt(n, 10))
+	return e
+}
+func (a *App) OnTBotError(e error) {
+	var api *tbot.ErrClient
+	if errors.As(e, &api) {
+		log.Printf("Telegram %s status %d", api.Method, api.Code)
+	} else {
+		log.Print("Telegram update failed")
+	}
+}
+
+type object = map[string]any
+
+func keyboard(rows ...[]object) object { return object{"keyboard": rows, "resize_keyboard": true} }
+func button(s string) object           { return object{"text": s} }
+func appButton(s, url string) object   { return object{"text": s, "web_app": object{"url": url}} }
+
+var phoneFormat = regexp.MustCompile(`^\+?[0-9]{7,15}$`)
+
+func (a *App) ServeUpdate(up *tbot.Update) error {
+	m := up.Message
+	if m == nil || m.From == nil || m.Chat == nil || m.Chat.Type != tbot.ChatTypePrivate || m.Chat.ID != m.From.ID {
+		return nil
+	}
+	id := m.From.ID
+	key := fmt.Sprintf("reply:%d", up.ID)
+	tx, e := a.db.Begin()
+	if e != nil {
+		return e
+	}
+	defer tx.Rollback()
+	var seen bool
+	if e = tx.QueryRow("select exists(select from jobs where key=$1)", key).Scan(&seen); e != nil || seen {
+		return e
+	}
+	send := func(text string, markup object) error {
+		body := object{"text": text}
+		if markup != nil {
+			body["reply_markup"] = markup
+		}
+		if e := job(tx, key, id, body, time.Now()); e != nil {
+			return e
+		}
+		return tx.Commit()
+	}
+	c := a.cfg.Club
+	if m.Text == "/id" {
+		return send(fmt.Sprintf("Ваш Telegram ID — %d", id), nil)
+	}
+	var role, consent string
+	var registered bool
+	e = tx.QueryRow("select role,coalesce(consent,''),registered is not null from member where id=$1", id).Scan(&role, &consent, &registered)
+	if e != nil && e != sql.ErrNoRows {
+		return e
+	}
+	if m.Text == "/revoke" || m.Text == "Отозвать согласие" {
+		if _, e = tx.Exec("update member set phone=null,registered=null,consent=null,agreed=null,marketing=false,announcements=false,name='Гость' where id=$1", id); e != nil {
+			return e
+		}
+		if _, e = tx.Exec("delete from sessions where uid=$1", id); e != nil {
+			return e
+		}
+		if _, e = tx.Exec("insert into consent_log values($1,'withdraw',$2,now())", id, consent); e != nil {
+			return e
+		}
+		return send("Согласие отозвано. Телефон удалён, рассылка отключена. Для регистрации — /start.", object{"remove_keyboard": true})
+	}
+	if !registered {
+		if c.Consent == "" || c.Policy == "" {
+			return send("Две комнаты · Чебоксары\nРегистрация пока закрыта. Бронь по телефону 37-62-18. Строго 18+.", nil)
+		}
+		version := digest(c.Consent)
+		if m.Text == "Мне есть 18 лет" {
+			return send("Ознакомьтесь с отдельным согласием на обработку персональных данных\n"+c.URL+"/consent\nПолитика — "+c.URL+"/policy\nОтзыв согласия — /revoke", keyboard([]object{button("Согласен · " + version[:12]), button("Отказаться")}))
+		}
+		if m.Text == "Отказаться" {
+			return send("Регистрация отменена. Бронь по телефону 37-62-18.", object{"remove_keyboard": true})
+		}
+		if m.Text == "Согласен · "+version[:12] {
+			if _, e = tx.Exec(`insert into member(id,name,consent,agreed) values($1,$2,$3,now()) on conflict(id) do update set name=$2,consent=$3,agreed=now()`, id, m.From.FirstName, version); e != nil {
+				return e
+			}
+			if _, e = tx.Exec("insert into consent_log values($1,'age18-consent',$2,now())", id, version); e != nil {
+				return e
+			}
+			return send("Отправьте свой номер кнопкой ниже.", keyboard([]object{{"text": "Поделиться телефоном", "request_contact": true}}))
+		}
+		if m.Contact == nil || consent != version {
+			return send("Две комнаты · Чебоксары\nВход с 18 лет. Подтвердите возраст для регистрации.", keyboard([]object{button("Мне есть 18 лет")}))
+		}
+		if m.Contact.UserID != id || !phoneFormat.MatchString(m.Contact.PhoneNumber) {
+			return send("Нужен собственный контакт Telegram.", nil)
+		}
+		if _, e = tx.Exec("select pg_advisory_xact_lock(206212)"); e != nil {
+			return e
+		}
+		phone := "+" + strings.TrimPrefix(m.Contact.PhoneNumber, "+")
+		res, e := tx.Exec("update member set phone=$1,registered=now() where id=$2 and consent=$3 and not exists(select from member where phone=$1 and registered is not null)", phone, id, version)
+		if e != nil {
+			return e
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return send("Номер уже привязан. Обратитесь к администратору.", nil)
+		}
+	}
+	if m.Text == "/login" || m.Text == "Вход на компьютере" {
+		code := secret()[:16]
+		if _, e = tx.Exec("delete from sessions where uid=$1 and purpose='code'", id); e != nil {
+			return e
+		}
+		if _, e = tx.Exec("insert into sessions values($1,$2,'code',now()+interval '3 minutes')", digest(code), id); e != nil {
+			return e
+		}
+		return send("Одноразовый код на 3 минуты для "+c.URL+"/app\n"+code+"\nНикому не сообщайте код.", nil)
+	}
+	if m.Text == "/stop" {
+		if _, e = tx.Exec("update member set marketing=false where id=$1", id); e != nil {
+			return e
+		}
+		return send("Уведомления об акциях отключены.", nil)
+	}
+	if len(m.Photo) > 0 && role != "guest" {
+		shiftID, _ := strconv.ParseInt(strings.TrimSpace(m.Caption), 10, 64)
+		res, e := tx.Exec("update shifts set photo=$1,approved=false where id=$2 and worker=$3 and starts>now()", m.Photo[len(m.Photo)-1].FileID, shiftID, id)
+		if e != nil {
+			return e
+		}
+		if n, _ := res.RowsAffected(); n > 0 {
+			return send("Фото сохранено. Проверьте и подтвердите анонс в графике.", nil)
+		}
+		return send("В подписи к фото укажите номер своей будущей смены из графика.", nil)
+	}
+	if m.Audio != nil || m.Document != nil {
+		file, title := "", ""
+		if m.Audio != nil {
+			file, title = m.Audio.FileID, m.Audio.Title
+		} else {
+			file, title = m.Document.FileID, m.Document.FileName
+		}
+		if m.Caption != "Разрешаю воспроизведение" {
+			return send("Для файла с правами на воспроизведение добавьте подпись «Разрешаю воспроизведение». До 50 МБ — через приложение.", nil)
+		}
+		if !a.canUpload(id) {
+			return send("Загрузка доступна во время визита. Проверьте очередь.", nil)
+		}
+		link, err := a.tg.GetFileLink(&tbot.RequestGetFile{FileID: file})
+		if err != nil {
+			return send("Файл недоступен. Загрузите MP3 через приложение.", nil)
+		}
+		resp, err := (&http.Client{Timeout: 30 * time.Second}).Get(link)
+		if err != nil {
+			return send("Попробуйте загрузку через приложение.", nil)
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != 200 || a.storeMP3(id, title, key, resp.Body) != nil {
+			return send("Не удалось добавить MP3. Проверьте файл и очередь.", nil)
+		}
+		return send("Трек добавлен.", nil)
+	}
+	rows := [][]object{{appButton("Забронировать стол", c.URL+"/app#book"), appButton("Меню", c.URL+"/app#menu")}, {appButton("Музыка", c.URL+"/app#songs"), appButton("Мои визиты", c.URL+"/app#profile")}}
+	if role == "staff" || role == "admin" || role == "owner" {
+		rows = append(rows, []object{appButton("Смена", c.URL+"/staff")})
+	}
+	if role == "owner" || role == "dj" {
+		rows = append(rows, []object{appButton("DJ-пульт", c.URL+"/music")})
+	}
+	rows = append(rows, []object{button("Вход на компьютере")})
+	return send("Две комнаты · Чебоксары\nЧто планируем сегодня?\n/id — мой номер гостя · /stop — отписка · /revoke — отзыв согласия", keyboard(rows...))
+}
+
+func (a *App) background(ctx context.Context) {
+	ticker := time.NewTicker(time.Second)
+	defer ticker.Stop()
+	next := time.Time{}
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case now := <-ticker.C:
+			if now.After(next) {
+				if err := a.schedule(now); err != nil {
+					log.Print("schedule failed")
+				}
+				next = now.Add(30 * time.Second)
+			}
+			for i := 0; i < 8; i++ {
+				if !a.dispatch() {
+					break
+				}
+			}
+		}
+	}
+}
+func (a *App) schedule(now time.Time) error {
+	if err := a.calendar(now); err != nil {
+		return err
+	}
+	tx, e := a.db.Begin()
+	if e != nil {
+		return e
+	}
+	defer tx.Rollback()
+	if _, e = tx.Exec("select pg_advisory_xact_lock(206212)"); e != nil {
+		return e
+	}
+	for _, q := range []string{
+		"delete from sessions where expires<now()",
+		"update bookings set status='missed' where status='booked' and ends<=now()",
+		`insert into jobs(key,recipient,body) select 'remind:'||b.id,uid,jsonb_build_object('text','Через час ждём вас в «Двух комнатах». Стол №'||desk) from bookings b where status='booked' and starts between now() and now()+interval '1 hour' and exists(select from member where id=b.uid and registered is not null) on conflict do nothing`,
+		`update jobs set state='cancelled' where state='pending' and key like 'promo:%' and not exists(select from member where id=recipient and marketing)`,
+	} {
+		if _, e = tx.Exec(q); e != nil {
+			return e
+		}
+	}
+	if e = a.posts(tx); e != nil {
+		return e
+	}
+	if e = a.rollups(tx, now); e != nil {
+		return e
+	}
+	if e = tx.Commit(); e != nil {
+		return e
+	}
+	return a.cleanup()
+}
+func (a *App) rollups(tx *sql.Tx, now time.Time) error {
+	d := now.In(a.loc).Add(-12 * time.Hour)
+	for _, kind := range []string{"week", "month"} {
+		end := d.AddDate(0, 0, -((int(d.Weekday()) + 6) % 7))
+		start := end.AddDate(0, 0, -7)
+		if kind == "month" {
+			end = time.Date(d.Year(), d.Month(), 1, 0, 0, 0, 0, a.loc)
+			start = end.AddDate(0, -1, 0)
+		}
+		f, t := start.Format(time.DateOnly), end.Format(time.DateOnly)
+		_, e := tx.Exec(`insert into reports(kind,first_day,last_day,data)
+ select $1,$2::date,$3::date-1,jsonb_build_object('paid',sum((totals->>'paid')::bigint),'hookahs',sum((totals->>'hookahs')::int),'teas',sum((totals->>'teas')::int),'open',count(*) filter(where closed is null))
+ from shift_report where day>=$2::date and day<$3::date having count(*)>0
+ on conflict(kind,first_day) do update set data=excluded.data where reports.data<>excluded.data`, kind, f, t)
+		if e != nil {
+			return e
+		}
+		_, e = tx.Exec(`insert into jobs(key,recipient,body) select 'report:'||r.kind||r.first_day||':'||m.id,m.id,jsonb_build_object('text','Готов отчёт за период '||r.first_day||' — '||r.last_day||'. Откройте раздел «Отчёты».') from reports r,member m where m.registered is not null and role in ('admin','owner') and r.kind=$1 and r.first_day=$2 on conflict do nothing`, kind, f)
+		if e != nil {
+			return e
+		}
+	}
+	return nil
+}
+func (a *App) dispatch() bool {
+	var key string
+	var uid int64
+	var raw []byte
+	e := a.db.QueryRow(`update jobs set state='sending',claimed=now() where key=(select key from jobs where state='pending' and due<=now() order by due limit 1 for update skip locked) returning key,recipient,body`).Scan(&key, &uid, &raw)
+	if e != nil {
+		return false
+	}
+	var msg object
+	if json.Unmarshal(raw, &msg) != nil {
+		return false
+	}
+	method := "sendMessage"
+	if uid != 0 {
+		msg["chat_id"] = uid
+	}
+	if msg["message_id"] != nil {
+		method = "editMessageMedia"
+		msg["media"] = object{"type": "photo", "media": msg["photo"], "caption": msg["caption"]}
+		delete(msg, "caption")
+		delete(msg, "photo")
+	} else if msg["photo"] != nil {
+		method = "sendPhoto"
+	}
+	var res struct {
+		ID int64 `json:"message_id"`
+	}
+	if e = a.tg.Do(method, msg, &res); e != nil {
+		var api *tbot.ErrClient
+		if errors.As(e, &api) && api.Code == 429 {
+			a.db.Exec("update jobs set state='pending',due=now()+make_interval(secs=>$2) where key=$1", key, max(1, api.RetryAfter))
+		} else {
+			a.db.Exec("update jobs set state='review',body='{}' where key=$1", key)
+		}
+		return true
+	}
+	a.db.Exec("update jobs set state='sent',result=$2,body='{}' where key=$1", key, res.ID)
+	return true
+}
+
+func (a *App) posts(tx *sql.Tx) error {
+	_, e := tx.Exec(`update jobs j set state='cancelled' where state='pending' and key like 'post:%' and
+ (not exists(select from shifts s where s.id=split_part(j.key,':',2)::bigint and s.approved and s.starts>now()) or
+ (recipient<>0 and not exists(select from member where id=j.recipient and registered is not null and announcements))
+ or (recipient=0 and not exists(select from settings where key='channel' and val='true')))`)
+	if e != nil {
+		return e
+	}
+	var id int64
+	var name, intro, photo, link string
+	e = tx.QueryRow(`select s.id,m.name,intro,photo,link from shifts s join member m on m.id=s.worker where approved and photo<>'' and intro<>'' and starts>now() and starts<=now()+interval '1 hour'`).Scan(&id, &name, &intro, &photo, &link)
+	if e == sql.ErrNoRows {
+		return nil
+	}
+	if e != nil {
+		return e
+	}
+	body, _ := json.Marshal(object{"chat_id": "@komnatyroom", "caption": caption(name, intro, link), "photo": photo})
+	_, e = tx.Exec(`insert into jobs(key,recipient,body,fingerprint)
+ select 'post:'||$1::text||':'||r.id,r.id,$2::jsonb,$3 from (
+ select id from member where announcements and registered is not null
+ union all select 0 where exists(select from settings where key='channel' and val='true')) r
+ on conflict(key) do update set state='pending',body=excluded.body||jsonb_strip_nulls(jsonb_build_object('message_id',jobs.result)),
+ fingerprint=excluded.fingerprint,due=now() where jobs.state not in ('sending','review') and
+ (jobs.fingerprint is distinct from excluded.fingerprint or jobs.state='cancelled')`, strconv.FormatInt(id, 10), body, digest(string(body)))
+	return e
+}

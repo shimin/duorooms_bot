@@ -1,0 +1,179 @@
+package main
+
+import (
+	"database/sql"
+	"encoding/json"
+	"fmt"
+	"net/url"
+	"strings"
+	"time"
+)
+
+func validLink(link string) bool {
+	if link == "" {
+		return true
+	}
+	x, e := url.Parse(link)
+	return e == nil && x.Scheme == "https" && x.User == nil && (x.Host == "t.me" || x.Host == "instagram.com" || x.Host == "www.instagram.com")
+}
+func (a *App) team(tx *sql.Tx, u User, b Action, now time.Time) error {
+	switch b.Op {
+	case "channel":
+		if !u.manager() {
+			return denied
+		}
+		if b.PS {
+			if a.tg == nil {
+				return problem("Демо без Telegram")
+			}
+			me, e := a.tg.GetMe()
+			if e != nil {
+				return denied
+			}
+			var rights struct {
+				Post bool `json:"can_post_messages"`
+				Edit bool `json:"can_edit_messages"`
+			}
+			if a.tg.Do("getChatMember", object{"chat_id": "@komnatyroom", "user_id": me.ID}, &rights) != nil || !rights.Post || !rights.Edit {
+				return problem("Дайте боту права публиковать и редактировать сообщения в @komnatyroom")
+			}
+		}
+		return exec(tx, "insert into settings values('channel',$1) on conflict(key) do update set val=$1", fmt.Sprint(b.PS))
+	case "role":
+		if u.Role != "owner" || b.UID == u.ID {
+			return denied
+		}
+		return exec(tx, "update member set role=$1 where id=$2 and registered is not null", b.Value, b.UID)
+	case "tier", "rates":
+		if !u.manager() {
+			return denied
+		}
+		if b.Op == "tier" {
+			return exec(tx, "update member set tier=$1,hookah=$2,tea=$3 where id=$4", b.Value, b.Amount, b.Rate, b.UID)
+		}
+		if b.Amount == nil || b.Rate == nil || b.TeaRate == nil {
+			return denied
+		}
+		return exec(tx, "update member set fixed=$1,per_item=$2,per_tea=$4 where id=$3 and role in ('staff','admin','owner')", b.Amount, b.Rate, b.UID, b.TeaRate)
+	case "schedule":
+		if !u.manager() {
+			return denied
+		}
+		return assign(tx, b.ID, b.UID)
+	case "swap":
+		if !u.staff() || b.UID == u.ID {
+			return denied
+		}
+		return exec(tx, `update shifts set swap_to=$2,swap_shift=nullif($4::bigint,0) where id=$1 and worker=$3 and starts>now()
+ and ($4=0 or exists(select from shifts where id=$4 and worker=$2 and starts>now()))
+ and exists(select from member where id=$2 and role in ('admin','owner','staff'))`, b.ID, b.UID, u.ID, b.Other)
+	case "take":
+		if !u.staff() {
+			return denied
+		}
+		var id, other, original int64
+		if tx.QueryRow("select swap_to,coalesce(swap_shift,0),worker from shifts where id=$1 and swap_to=$2 and starts>now()", b.ID, u.ID).Scan(&id, &other, &original) != nil {
+			return denied
+		}
+		if other != 0 {
+			var valid bool
+			if tx.QueryRow("select worker=$1 from shifts where id=$2", id, other).Scan(&valid) != nil || !valid {
+				return denied
+			}
+			if e := assign(tx, other, original); e != nil {
+				return e
+			}
+		}
+		return assign(tx, b.ID, id)
+	case "intro":
+		if !u.staff() || !validLink(b.Link) || len(b.Text) > 750 {
+			return denied
+		}
+		return exec(tx, "update shifts set intro=$2,link=$3,approved=$4 where id=$1 and worker=$5 and starts>now()", b.ID, b.Text, b.Link, b.PS, u.ID)
+	case "close":
+		if !u.staff() {
+			return denied
+		}
+		var slot int
+		var owner int64
+		var end time.Time
+		e := tx.QueryRow("select slot,coalesce(worker,0),ends from shifts where id=$1 and starts<=now() and closed is null", b.ID).Scan(&slot, &owner, &end)
+		if e != nil || (!u.manager() && owner != u.ID) {
+			return denied
+		}
+		if now.Before(end) && slot == 1 {
+			return problem("Дневную смену можно закрыть с 18:00")
+		}
+		if slot == 2 {
+			var open bool
+			if e = tx.QueryRow("select exists(select from visits where ended is null and started<$1)", end).Scan(&open); e != nil {
+				return e
+			}
+			if open {
+				return problem("Сначала закройте счета")
+			}
+		}
+		if e = exec(tx, `update shifts s set worker=m.id,closed=now(),fixed=m.fixed,per_item=m.per_item,per_tea=m.per_tea,summary=shift_totals(s.id)
+ from member m where s.id=$1 and m.id=coalesce(s.worker,$2)`, b.ID, u.ID); e != nil {
+			return e
+		}
+		return expireMusic(tx, b.ID)
+	case "need":
+		if !u.staff() || b.Text == "" {
+			return denied
+		}
+		return exec(tx, "insert into supplies(employee,label,qty) values($1,$2,$3)", u.ID, b.Text, b.Qty)
+	case "ledger", "correct":
+		if !u.manager() || b.Amount == nil || b.Text == "" {
+			return denied
+		}
+		if b.Op == "correct" {
+			var prev []byte
+			if e := tx.QueryRow("select to_jsonb(l) from ledger l where id=$1", b.ID).Scan(&prev); e != nil {
+				return e
+			}
+			if _, e := tx.Exec("insert into audit(uid,action,data) values($1,'before-correction',$2)", u.ID, prev); e != nil {
+				return e
+			}
+			return exec(tx, "update ledger set label=$2,qty=$3,amount=$4 where id=$1 and clock_timestamp()<created+interval '10 minutes'", b.ID, b.Text, b.Qty, b.Amount)
+		}
+		var entry int64
+		e := tx.QueryRow(`insert into ledger(kind,employee,label,qty,amount,author) select $1,id,$3,$4,$5,$6 from member where id=$2 and role in ('owner','admin','staff') returning id`, b.Value, b.UID, b.Text, b.Qty, b.Amount, u.ID).Scan(&entry)
+		if e != nil {
+			return e
+		}
+		if b.ID > 0 && b.Value == "purchase" {
+			return exec(tx, "update supplies set purchased=$2 where id=$1 and employee=$3 and purchased is null", b.ID, entry, b.UID)
+		}
+		return nil
+	case "notify":
+		if !u.manager() || !a.cfg.Club.Promotions || b.Text == "" {
+			return denied
+		}
+		_, e := tx.Exec(`insert into jobs(key,recipient,body) select 'promo:'||$1::text||':'||id,id,jsonb_build_object('text',$2::text) from member where marketing and registered is not null`, b.Key, b.Text)
+		return e
+	}
+	return denied
+}
+func assign(tx *sql.Tx, id, worker int64) error {
+	if _, e := tx.Exec("update jobs set state='cancelled' where key like $1 and state='pending'", fmt.Sprintf("post:%d:%%", id)); e != nil {
+		return e
+	}
+	return exec(tx, `update shifts s set worker=m.id,swap_to=null,swap_shift=null,approved=false,photo='',intro='',link=''
+ from member m where s.id=$1 and s.starts>now() and m.id=$2 and m.role in ('staff','admin','owner') and m.registered is not null`, id, worker)
+}
+func job(tx *sql.Tx, key string, to int64, body any, due time.Time) error {
+	data, e := json.Marshal(body)
+	if e != nil {
+		return e
+	}
+	_, e = tx.Exec("insert into jobs(key,recipient,body,due) values($1,$2,$3,$4) on conflict do nothing", key, to, data, due)
+	return e
+}
+func caption(name, intro, link string) string {
+	name = strings.TrimSpace(name)
+	if link != "" {
+		name += " (" + link + ")"
+	}
+	return intro + "\n\n" + name + "\nБронь: 37-62-18\nСтрого 18+"
+}

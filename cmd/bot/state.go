@@ -1,0 +1,86 @@
+package main
+
+import (
+	"encoding/json"
+	"net/http"
+	"time"
+)
+
+func (a *App) state(w http.ResponseWriter, r *http.Request, u User) {
+	today := time.Now().In(a.loc)
+	if today.Hour() < 12 {
+		today = today.AddDate(0, 0, -1)
+	}
+	from, to := today.AddDate(0, 0, -6), today
+	var e error
+	if s := r.URL.Query().Get("from"); s != "" {
+		from, e = time.Parse(time.DateOnly, s)
+		if e != nil {
+			http.Error(w, "date", 400)
+			return
+		}
+	}
+	if s := r.URL.Query().Get("to"); s != "" {
+		to, e = time.Parse(time.DateOnly, s)
+		if e != nil {
+			http.Error(w, "date", 400)
+			return
+		}
+	}
+	f, t := from.Format(time.DateOnly), to.Format(time.DateOnly)
+	if f > t || to.Sub(from) > 366*24*time.Hour {
+		http.Error(w, "Максимум 366 дней", 400)
+		return
+	}
+	result := map[string]any{"me": u, "from": f, "to": t, "today": today.Format(time.DateOnly), "zone": a.loc.String(), "staff": u.staff(), "manage": u.manager(), "dj": u.dj(), "notify": a.cfg.Club.Promotions}
+	list := func(key, query string, args ...any) {
+		if e != nil {
+			return
+		}
+		var data json.RawMessage
+		e = a.db.QueryRowContext(r.Context(), "select coalesce(json_agg(x),'[]'::json) from ("+query+") x", args...).Scan(&data)
+		result[key] = data
+	}
+	list("preferences", "select announcements from member where id=$1", u.ID)
+	list("desks", "select * from desks where active order by id")
+	list("availability", "select desk,starts,ends,case when uid=$1 then id end as mine from bookings where ends>now() and status in ('booked','seated')", u.ID)
+	list("hours", "select day,min(starts) as starts,max(ends) as ends from shifts where ends>now() and closed is null group by day order by day")
+	list("bookings", `select b.*,m.name from bookings b join member m on m.id=uid where (uid=$1 or $2) and ends>now()-interval '6 hours' and status='booked' order by starts`, u.ID, u.staff())
+	list("visits", `select v.*,m.name,coalesce((select sum(total) from priced where visit=v.id),0) as due from visits v join member m on m.id=uid where (uid=$1 or $2) and ended is null order by desk`, u.ID, u.staff())
+	list("orders", `select p.*,v.desk,v.uid,m.name from priced p join visits v on v.id=p.visit join member m on m.id=v.uid where (v.uid=$1 or $2) and ended is null order by p.id`, u.ID, u.staff())
+	list("history", `select v.id,desk,started,ended,paid,(select count(*) from orders where visit=v.id and state='served') as items from visits v where uid=$1 and ended is not null order by started desc limit 100`, u.ID)
+	list("stats", `select count(*) as visits,coalesce(sum(paid),0) as spent,coalesce(sum(extract(epoch from coalesce(ended,now())-started)),0)::bigint as seconds,
+ (select count(*) from orders o join visits v on v.id=o.visit where v.uid=$1 and o.state='served') as orders,
+ (select count(*) from tracks where uid=$1) as music,(select count(*) from tracks where uid=$1 and started is not null) as played from visits where uid=$1`, u.ID)
+	list("songs", "select title,created,state from tracks where uid=$1 order by id desc limit 100", u.ID)
+	list("queue", `select t.id,t.title,t.state,t.file is not null as playable,t.started,t.uid=$1 as mine,
+ case when $2 then t.source end as source,case when $2 then m.name end as author,
+ (select count(*) from likes l where track=t.id) as votes,exists(select from likes where track=t.id and uid=$1) as liked
+ from tracks t join member m on m.id=t.uid where state in ('queued','playing') or (state='played' and file is not null)
+ order by (state='playing') desc,(state='queued') desc,rank desc,votes desc,t.id`, u.ID, u.dj())
+	list("mode", "select coalesce((select val from settings where key='mode'),'mixed') as mode")
+	if u.dj() {
+		result["yandex"] = a.yandexAvailable()
+		if c, err := r.Cookie(a.cookie()); err == nil {
+			list("connected", "select login from yandex_login where session=$1", digest(c.Value))
+		}
+	}
+	if u.staff() {
+		list("people", `select id,name,role,case when $1 then tier end tier from member where registered is not null and ($1 or role in ('owner','admin','staff') or id in(select uid from visits where ended is null)) order by name`, u.manager())
+		list("shifts", `select s.id,s.day,s.slot,s.starts,s.ends,s.worker,m.name,s.swap_to,s.swap_shift,s.link,s.intro,s.approved,s.photo<>'' as photo,s.closed
+ from shifts s left join member m on s.worker=m.id where ends>now()-interval '24 hours' order by starts`)
+		list("reports", `select sr.*,m.name,sr.base+sr.rate*(totals->>'hookahs')::bigint+sr.tea_rate*(totals->>'paid_teas')::bigint as earned from shift_report sr left join member m on sr.worker=m.id where day between $1 and $2 and starts<=now() and (sr.worker=$3 or $4) order by starts desc`, f, t, u.ID, u.manager())
+		list("payments", `select l.*,m.name,l.created+interval '10 minutes'>clock_timestamp() as editable from ledger l join member m on m.id=employee where (employee=$1 or $2) and (created at time zone $3)::date between $4 and $5 order by l.id desc`, u.ID, u.manager(), a.loc.String(), f, t)
+		list("supplies", `select s.*,m.name from supplies s join member m on m.id=employee where (employee=$1 or $2) and (created at time zone $3)::date between $4 and $5 order by s.id desc`, u.ID, u.manager(), a.loc.String(), f, t)
+		if u.manager() {
+			list("channel", "select exists(select from settings where key='channel' and val='true') as enabled")
+			list("rates", "select id,name,fixed,per_item,per_tea from member where role in ('owner','admin','staff')")
+			list("automatic", "select * from reports order by last_day desc limit 24")
+		}
+	}
+	if e != nil {
+		http.Error(w, "Данные недоступны", 500)
+		return
+	}
+	reply(w, result)
+}
