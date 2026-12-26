@@ -1274,6 +1274,44 @@ details[id^='batch-'] {
       var(--photo);
   }
 }
+.table-entry {
+  max-width: 500px;
+}
+.table-entry main {
+  background: var(--panel);
+  border-radius: var(--r);
+  overflow: hidden;
+}
+.table-entry .art {
+  min-height: clamp(150px, 30vh, 260px);
+  border-radius: 0;
+}
+.table-entry .hero-copy {
+  left: 6%;
+  bottom: 14%;
+}
+.table-entry h1 {
+  font-size: clamp(40px, 10vw, 58px);
+  margin: 8px 0 0;
+}
+.table-actions {
+  padding: clamp(18px, 5vw, 30px);
+}
+.table-actions h2 {
+  font-size: clamp(22px, 5vw, 26px);
+  margin-top: 0;
+}
+.table-actions p {
+  margin-bottom: 20px;
+}
+.table-actions .primary {
+  width: 100%;
+  justify-content: space-between;
+}
+.table-actions .primary + .primary {
+  margin-top: 10px;
+  background: var(--ink);
+}
 .document {
   max-width: 760px;
   overflow-wrap: anywhere;

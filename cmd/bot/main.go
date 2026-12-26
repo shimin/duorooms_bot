@@ -40,6 +40,7 @@ type Config struct {
 	}
 	Club struct {
 		Zone, URL, Username, Consent, Policy string
+		MaxUsername                          string `yaml:"max_username"`
 		Owners                               []int64
 		Closing                              []string // Monday through Sunday
 		Promotions                           bool
@@ -177,6 +178,7 @@ func (a *App) router() http.Handler {
 		w.Write(img)
 	})
 	m.HandleFunc("GET /readyz", a.readiness)
+	m.HandleFunc("GET /t/{code}", a.tableLanding)
 	for name, contentType := range map[string]string{
 		"lounge.webp":          "image/webp",
 		"favicon.svg":          "image/svg+xml",

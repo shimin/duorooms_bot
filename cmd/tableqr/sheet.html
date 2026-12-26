@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Две комнаты · Столы 1–11 · Универсальные QR</title>
+  <style>
+    @page { size: A4 portrait; margin: 0 }
+    * { box-sizing: border-box }
+    body { margin: 0; color: #172019; background: #e6e9e4; font-family: Arial, sans-serif }
+    nav { padding: 18px; text-align: center; font-size: 14px; line-height: 1.6 }
+    button { margin: 0 10px; padding: 12px 20px; font: bold 16px Arial; background: #dbfc88; border: 0; border-radius: 22px; cursor: pointer }
+    main {
+      display: grid; grid-template-columns: repeat(3, 62mm); grid-template-rows: repeat(4, 68mm);
+      width: 210mm; margin: auto; padding: 12mm; background: white;
+    }
+    article {
+      display: flex; flex-direction: column; align-items: center; justify-content: space-between;
+      outline: .18mm dashed #99a29a; outline-offset: -.09mm; padding: 4mm 5mm;
+    }
+    header, strong, h2 { display: flex; align-items: center; gap: 1.6mm }
+    header { width: 100%; justify-content: space-between; font-size: 9pt }
+    strong { font-size: 12pt; letter-spacing: -.5pt }
+    i { display: flex; gap: .55mm }
+    i::before, i::after {
+      content: ""; width: 2.35mm; height: 4.4mm; border: .45mm solid;
+      border-radius: 3mm 3mm 0 0;
+    }
+    i::after { background: currentColor }
+    a { color: inherit; text-decoration: none; text-align: center; font: bold 9pt Arial }
+    svg { display: block; width: 41mm; height: 41mm; margin: auto; fill: #000 }
+    h2 { margin: 0 0 1.2mm; justify-content: center; font-size: 15pt; letter-spacing: -.4pt }
+    h2 span {
+      font-size: 9pt; letter-spacing: .2pt; background: #dbfc88; border: .25mm solid;
+      border-radius: 3mm; padding: .6mm 1.5mm;
+    }
+    @media print {
+      body { background: white; -webkit-print-color-adjust: exact; print-color-adjust: exact }
+      nav { display: none }
+      main { margin: 0 }
+    }
+  </style>
+</head>
+<body>
+  <nav>А4 · Масштаб 100% · Без полей и колонтитулов · Резать по пунктиру
+    <button onclick="window.print()">Печать</button>
+  </nav>
+  <main>
+    {{- range .}}
+    <article>
+      <header><strong><i></i>Две комнаты</strong>18+</header>
+      <a href="https://{{.Address}}">
+        <svg xmlns="http://www.w3.org/2000/svg" aria-hidden="true" viewBox="0 0 {{.Size}} {{.Size}}" shape-rendering="crispEdges"><path d="{{.Path}}"/></svg>
+        <h2>Стол № {{.Number}}{{if .PS}} <span>PS</span>{{end}}</h2>
+        {{.Address}}
+      </a>
+    </article>
+    {{- end}}
+  </main>
+</body>
+</html>

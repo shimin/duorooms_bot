@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#141614" />
+    <title>Стол № {{.Desk}} · Две комнаты</title>
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="/club.css" />
+  </head>
+  <body class="table-entry wrap">
+    <header>
+      <a class="brand" href="/"><i></i>Две комнаты</a>
+      <span class="eyebrow">Чебоксары · 18+</span>
+    </header>
+    <main>
+      <section class="art">
+        <div class="hero-copy">
+          <span class="eyebrow">2K семья</span>
+          <h1>Стол № {{.Desk}}</h1>
+        </div>
+      </section>
+      <section class="table-actions">
+        {{if .Max}}
+        <h2>Выберите мессенджер</h2>
+        <p>Откройте бота и подтвердите номер стола. Посадку подтвердит сотрудник.</p>
+        {{else}}
+        <h2>Вы за столом?</h2>
+        <p>В боте нажмите «Стол {{.Desk}}» и отправьте заявку на посадку. Её подтвердит сотрудник.</p>
+        {{end}}
+        <a class="primary" href="{{.Telegram}}">Открыть Telegram <span aria-hidden="true">↗</span></a>
+        {{if .Max}}
+        <a class="primary" href="{{.Max}}">Открыть MAX <span aria-hidden="true">↗</span></a>
+        {{end}}
+      </section>
+    </main>
+    <footer>
+      <span>Бронь &nbsp; 37-62-18</span>
+      <div>{{.Documents}}</div>
+    </footer>
+  </body>
+</html>

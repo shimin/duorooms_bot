@@ -12,6 +12,8 @@ club:
   owners: []
   url: https://2k.partyhard.su
   username: duorooms_bot
+  # Optional. Leave blank until the MAX bot handles table_01 through table_11.
+  max_username: ""
   promotions: false
   media_mb: 6000
   # Publication is independent from accepting new guest contacts.
