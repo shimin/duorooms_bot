@@ -25,7 +25,7 @@ func TestMenuRoleGrid(t *testing.T) {
 	}{
 		{"guest", 6, false, false}, {"staff", 8, true, false}, {"admin", 8, true, false}, {"owner", 8, true, true}, {"dj", 8, false, true},
 	} {
-		b := a.menuPage(tc.role, 0, false)
+		b := a.menuPage(User{Role: tc.role}, 0, false)
 		rows := b["reply_markup"].(object)["inline_keyboard"].([][]object)
 		if len(rows) != 3 || len(rows[0])+len(rows[1])+len(rows[2]) != tc.buttons || b["photo"] != "menu:home" {
 			t.Fatal(tc.role, rows)

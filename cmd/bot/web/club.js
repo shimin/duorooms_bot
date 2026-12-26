@@ -124,6 +124,7 @@ async function load(silent = false, month = S?.month) {
   const current = ++loadNumber
   const params = new URLSearchParams(filter)
   if (month) params.set('month', month)
+  if (location.hash === '#donate') params.set('donate', '1')
   const s = await request('/api/state' + (params.size ? '?' + params : ''))
   if (current !== loadNumber) return
   const unchanged =
@@ -280,6 +281,7 @@ function render() {
       (nav.clientWidth - active.offsetWidth) / 2
   $('#deck').hidden = tab !== 'music' || !S.dj
   if (connected && $('#deck').hidden) stopDeck()
+  if (tab === 'donate') return showDonation()
   if (!tabs.includes(tab)) {
     view.innerHTML = text('Нет доступа. Выберите доступный раздел.')
     return
@@ -319,6 +321,67 @@ function render() {
   }
   if (tab === 'music') syncDeck()
   if (tab === 'team') setPrices(true)
+}
+function showDonation() {
+  const data = S.donation
+  if (!data) {
+    view.innerHTML =
+      text('Этот раздел сейчас недоступен.') +
+      '<a href="#book">Вернуться к брони</a>'
+    return
+  }
+  // Keep the open dialog and focus intact during background refreshes.
+  if (
+    $('#donation[open] a')?.href === data.url &&
+    $('#donation-phone')?.value === data.phone
+  )
+    return
+  const number = data.phone.replace(
+    /^(\+7)(\d{3})(\d{3})(\d{2})(\d{2})$/,
+    '$1 $2 $3-$4-$5',
+  )
+  view.innerHTML = `
+    <dialog id="donation" aria-labelledby="donation-title">
+      <div class="row"><span class="eyebrow">2K семья</span>
+        <button type="button" class="muted" aria-label="Закрыть" autofocus>×</button></div>
+      <h2 id="donation-title">Разработчику на еду 🍜</h2>
+      <img width="220" height="220" alt="QR-код сбора в Т-Банке" src="data:image/png;base64,${data.qr}">
+      <a class="primary" href="${esc(data.url)}" target="_blank" rel="noopener noreferrer">Помочь в Т-банке <span aria-hidden="true">↗</span></a>
+      <p>Или по СБП в Т-Банк</p>
+      <button type="button" class="muted" id="donation-phone" value="${esc(data.phone)}">
+        <span>${esc(number)}</span><span role="status">Копировать</span>
+      </button>
+    </dialog>`
+  const dialog = $('#donation')
+  dialog.querySelector('button').onclick = () => dialog.close()
+  dialog.onclose = () => {
+    if (!S || location.hash !== '#donate') return
+    delete S.donation
+    location.replace('#book')
+    if (tg?.initData) tg.close?.()
+  }
+  dialog.querySelector('a').onclick = (e) => {
+    if (tg?.initData && tg.openLink) {
+      e.preventDefault()
+      tg.openLink(data.url)
+    }
+  }
+  const copy = $('#donation-phone')
+  copy.onclick = async () => {
+    const status = copy.querySelector('[role=status]')
+    try {
+      await navigator.clipboard.writeText(data.phone)
+      status.textContent = 'Скопировано'
+    } catch {
+      status.textContent = 'Выделено'
+      const range = document.createRange()
+      range.selectNodeContents(copy.firstElementChild)
+      window.getSelection().removeAllRanges()
+      window.getSelection().addRange(range)
+    }
+  }
+  tg?.expand?.()
+  dialog.showModal()
 }
 const myVisit = () => S.visits.find((x) => x.uid === S.me.id)
 const deskSelect = (selected = 0) =>
@@ -2605,7 +2668,8 @@ view.addEventListener('submit', (e) => {
 window.addEventListener('hashchange', () => {
   normalizeRoute()
   if (S) {
-    if (location.hash === '#shifts') load().catch((e) => notify(e.message))
+    if (['#shifts', '#donate'].includes(location.hash))
+      load().catch((e) => notify(e.message))
     else render()
     window.scrollTo(0, 0)
   }
@@ -2614,7 +2678,7 @@ async function refreshSession() {
   if (!S || busy || (document.hidden && !connected)) return
   try {
     if (
-      ['floor', 'music', 'songs', 'menu'].includes(tab) ||
+      ['floor', 'music', 'songs', 'menu', 'donate'].includes(tab) ||
       (tab === 'shifts' &&
         S.staff &&
         !$('#roster-dialog[open]') &&

@@ -784,6 +784,69 @@ input:focus-visible {
 #roster-dialog [role='alert']:empty {
   display: none;
 }
+#donation {
+  width: min(390px, 94vw);
+  max-height: 94dvh;
+  padding: clamp(14px, 4vw, 22px);
+  border: 1px solid var(--line);
+  border-radius: var(--r);
+  background: var(--panel);
+  color: var(--ink);
+  text-align: center;
+  overscroll-behavior: contain;
+}
+#donation::backdrop {
+  background: #080b09d9;
+  backdrop-filter: blur(6px);
+}
+#donation .eyebrow {
+  color: var(--accent);
+}
+#donation button[aria-label] {
+  width: 44px;
+  font-size: 24px;
+  padding: 0;
+  line-height: 1;
+}
+#donation h2 {
+  font-size: clamp(21px, 6vw, 26px);
+}
+#donation img {
+  display: block;
+  margin: 18px auto;
+  border-radius: 16px;
+  width: min(220px, 58vw, 40dvh);
+  height: auto;
+}
+#donation .primary,
+#donation-phone {
+  width: 100%;
+  justify-content: space-between;
+  border-radius: 14px;
+}
+#donation p {
+  margin: 16px 0 8px;
+  font-size: 14px;
+}
+#donation-phone {
+  flex-wrap: wrap;
+  background: var(--bg);
+  padding: 12px;
+}
+#donation-phone span {
+  user-select: text;
+  -webkit-user-select: text;
+}
+#donation-phone [role='status'] {
+  color: var(--accent);
+  font-size: 12px;
+}
+@media (max-height: 540px) {
+  #donation img {
+    margin: 10px auto;
+    width: clamp(124px, 32dvh, 174px);
+  }
+}
 .work-days {
   max-height: min(390px, 40dvh);
   overflow: auto;

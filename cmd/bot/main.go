@@ -51,6 +51,7 @@ type App struct {
 	publicUntil atomic.Int64
 	pollUntil   atomic.Int64
 	demo        bool
+	donation    *donation
 	cfg         Config
 	loc         *time.Location
 	db          *sql.DB
@@ -103,7 +104,7 @@ func main() {
 	if e != nil || yaml.Unmarshal(raw, &c) != nil || c.Bot.Token == "" || c.Club.Zone == "" || len(c.Club.Closing) != 7 || !strings.HasPrefix(c.Club.URL, "https://") || c.Club.Username == "" {
 		log.Fatal("Configure BOT_CONFIG and club settings first")
 	}
-	a := &App{cfg: c, media: "media"}
+	a := &App{cfg: c, media: "media", donation: loadDonation(".env")}
 	a.loc, e = time.LoadLocation(c.Club.Zone)
 	if e != nil {
 		log.Fatal("invalid timezone")

@@ -39,7 +39,7 @@ func copyMenu(page, caption, value string, desk int) object {
 	))
 }
 
-func (a *App) menuPage(role string, desk int, help bool) object {
+func (a *App) menuPage(u User, desk int, help bool) object {
 	base := a.cfg.Club.URL
 	login := menuLink("💻 Вход с ПК", "login", desk)
 	if help {
@@ -63,7 +63,7 @@ func (a *App) menuPage(role string, desk int, help bool) object {
 	shift := appButton("🛎️ Смена", base+"/staff")
 	dj := appButton("🎧 DJ-пульт", base+"/music")
 	var work []object
-	switch role {
+	switch u.Role {
 	case "owner":
 		work = []object{shift, dj}
 	case "staff", "admin":
@@ -71,14 +71,14 @@ func (a *App) menuPage(role string, desk int, help bool) object {
 	case "dj":
 		work = []object{dj, login}
 	}
+	rows := [][]object{{book, menu}, {songs, visits}, {calendar, hint}}
 	if len(work) > 0 {
-		return menuBody("home", homeText, inline(
-			[]object{book, menu, songs}, []object{visits, calendar, hint}, work,
-		))
+		rows = [][]object{{book, menu, songs}, {visits, calendar, hint}, work}
 	}
-	return menuBody("home", homeText, inline(
-		[]object{book, menu}, []object{songs, visits}, []object{calendar, hint},
-	))
+	if a.canDonate(u) {
+		rows = append(rows, []object{appButton("🍜 Подать разработчику на еду", base+"/app?view=donate")})
+	}
+	return menuBody("home", homeText, inline(rows...))
 }
 
 func agePrompt() object {

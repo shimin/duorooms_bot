@@ -34,6 +34,9 @@ func (a *App) state(w http.ResponseWriter, r *http.Request, u User) {
 		return
 	}
 	result := map[string]any{"me": u, "from": f, "to": t, "today": today.Format(time.DateOnly), "zone": a.loc.String(), "staff": u.staff(), "manage": u.manager(), "dj": u.dj(), "notify": a.cfg.Club.Promotions}
+	if r.URL.Query().Get("donate") == "1" && a.canDonate(u) {
+		result["donation"] = a.donation
+	}
 	list := func(key, query string, args ...any) {
 		if e != nil {
 			return

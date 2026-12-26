@@ -128,9 +128,9 @@ func (a *App) telegramMessage(updateID int64, m *tbot.Message, editID int64, des
 			return e
 		}
 	}
-	var role, consent string
+	var role, tier, consent string
 	var registered bool
-	e = tx.QueryRow("select role,coalesce(consent,''),registered is not null from member where id=$1", id).Scan(&role, &consent, &registered)
+	e = tx.QueryRow("select role,tier,coalesce(consent,''),registered is not null from member where id=$1", id).Scan(&role, &tier, &consent, &registered)
 	if e != nil && e != sql.ErrNoRows {
 		return e
 	}
@@ -305,8 +305,9 @@ func (a *App) telegramMessage(updateID int64, m *tbot.Message, editID int64, des
 		if e := job(tx, key+":registered", id, object{"text": "Регистрация завершена", "reply_markup": object{"remove_keyboard": true}}, time.Now()); e != nil {
 			return e
 		}
+		tier = "base" // The contact just completed a fresh registration.
 	}
-	return queue(a.menuPage(role, desk, m.Text == "/help"))
+	return queue(a.menuPage(User{Role: role, Tier: tier}, desk, m.Text == "/help"))
 }
 
 func (a *App) background(ctx context.Context) {

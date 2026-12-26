@@ -46,7 +46,7 @@ async function open(path) {
 
 test('Telegram buttons resolve before login and preserve the signed input', async () => {
   for (const [link, expected] of [
-    ...['book', 'menu', 'songs', 'profile', 'shifts'].map((tab) => [
+    ...['book', 'menu', 'songs', 'profile', 'shifts', 'donate'].map((tab) => [
       '/app?view=' + tab,
       '/app#' + tab,
     ]),
