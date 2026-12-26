@@ -81,6 +81,23 @@ func (a *App) team(tx *sql.Tx, u User, b Action, now time.Time) error {
 			return denied
 		}
 		return exec(tx, "update member set fixed=$1,per_item=$2,per_tea=$4 where id=$3 and role in ('staff','admin','owner')", b.Amount, b.Rate, b.UID, b.TeaRate)
+	case "scheduleDay":
+		if !u.manager() || b.UID <= 0 || b.Other <= 0 || len(b.Shifts) != 2 {
+			return denied
+		}
+		var day string
+		for i, pick := range b.Shifts {
+			var date string
+			if err := tx.QueryRow(`select day::text from shifts where id=$1 and revision=$2 and slot=$3
+                and worker is null and starts>now() and closed is null for update`, pick.ID, pick.Revision, i+1).Scan(&date); err != nil || i == 1 && day != date {
+				return staleRoster
+			}
+			day = date
+		}
+		if err := a.assign(tx, b.Shifts[0].ID, b.UID, false); err != nil {
+			return err
+		}
+		return a.assign(tx, b.Shifts[1].ID, b.Other, false)
 	case "schedule":
 		if !u.manager() {
 			return denied

@@ -7,7 +7,8 @@ import (
 )
 
 func (a *App) state(w http.ResponseWriter, r *http.Request, u User) {
-	today := time.Now().In(a.loc)
+	localDate := time.Now().In(a.loc)
+	today := localDate
 	if today.Hour() < 12 {
 		today = today.AddDate(0, 0, -1)
 	}
@@ -41,6 +42,22 @@ func (a *App) state(w http.ResponseWriter, r *http.Request, u User) {
 		e = a.db.QueryRowContext(r.Context(), "select coalesce(json_agg(x),'[]'::json) from ("+query+") x", args...).Scan(&data)
 		result[key] = data
 	}
+	result["calendarToday"] = localDate.Format(time.DateOnly)
+	month := localDate.Format("2006-01")
+	if requested := r.URL.Query().Get("month"); requested != "" {
+		if _, err := time.Parse("2006-01", requested); err != nil || requested < "0001-01" {
+			http.Error(w, "Некорректный месяц", 400)
+			return
+		}
+		month = requested
+	}
+	result["month"] = month
+	list("calendarRange", `select to_char(min(day),'YYYY-MM') as first, to_char(max(day),'YYYY-MM') as last from shifts`)
+	// Only the published rota is shared. A guest must never get the internal
+	// shift IDs, Telegram IDs, drafts, approval states or exchange requests.
+	list("calendar", `select s.day,s.slot,s.starts,s.ends,m.name
+        from shifts s left join member m on m.id=s.worker and m.registered is not null
+        where s.day>=$1::date and s.day<$1::date+interval '1 month' order by s.day,s.slot`, month+"-01")
 	list("preferences", "select announcements from member where id=$1", u.ID)
 	list("desks", "select * from desks where active order by id")
 	list("availability", "select desk,starts,ends,case when uid=$1 then id end as mine from bookings where ends>now() and status in ('booked','seated')", u.ID)
@@ -67,8 +84,12 @@ func (a *App) state(w http.ResponseWriter, r *http.Request, u User) {
 	}
 	if u.staff() {
 		list("people", `select id,name,role,paused,case when $1 then tier end tier from member where registered is not null and ($1 or role in ('owner','admin','staff') or id in(select uid from visits where ended is null)) order by name`, u.manager())
-		list("shifts", `select s.id,s.day,s.slot,s.starts,s.ends,s.worker,m.name,s.revision,s.confirmed_at,s.swap_to,s.swap_shift,p.link,p.intro,p.approved,p.photo<>'' as photo,p.photo like 'local:%' as preview,p.inherited,s.closed
- from shifts s join shift_posts p on p.id=s.id left join member m on s.worker=m.id where ends>now()-interval '24 hours' order by starts`)
+		list("shifts", `select s.id,s.day,s.slot,s.starts,s.ends,s.worker,m.name,s.revision,s.confirmed_at,
+ case when $2 or $1 in(s.worker,s.swap_to) then s.swap_to end as swap_to,
+ case when $2 or $1 in(s.worker,s.swap_to) then s.swap_shift end as swap_shift,
+ p.link,p.intro,p.approved,p.photo<>'' as photo,p.photo like 'local:%' as preview,p.inherited,s.closed
+ from shifts s left join shift_posts p on p.id=s.id and (s.worker=$1 or $2)
+ left join member m on s.worker=m.id and m.registered is not null where ends>now()-interval '24 hours' order by s.starts`, u.ID, u.manager())
 	} else if u.Role == "staff" {
 		list("shifts", `select id,day,slot,starts,ends,worker,closed from shifts where worker=$1 and starts<=now() and ends>now()-interval '24 hours' and closed is null order by starts`, u.ID)
 	}

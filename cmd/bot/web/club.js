@@ -109,8 +109,13 @@ async function request(url, body, headers = {}) {
   }
   return response.json()
 }
-async function load(silent = false) {
-  const s = await request('/api/state' + filter)
+let loadNumber = 0
+async function load(silent = false, month = S?.month) {
+  const current = ++loadNumber
+  const params = new URLSearchParams(filter)
+  if (month) params.set('month', month)
+  const s = await request('/api/state' + (params.size ? '?' + params : ''))
+  if (current !== loadNumber) return
   S = s
   if (silent && ($('form :focus') || $('details[open]'))) return
   render()
@@ -178,9 +183,12 @@ function render() {
   const u = S.me
   $('#account').innerHTML =
     esc(u.name) + ' · ' + (u.role === 'guest' ? labels[u.tier] : roles[u.role])
-  const tabs = ['book', 'menu', 'songs', 'profile']
-  if (S.staff) tabs.push('floor', 'shifts', 'reports', 'supply')
-  if (!S.staff && u.role === 'staff') tabs.push('shifts', 'reports')
+  const tabs = ['book', 'menu']
+  if (!S.staff) tabs.push('shifts')
+  tabs.push('songs', 'profile')
+  if (S.staff) tabs.push('floor', 'shifts')
+  if (S.staff || u.role === 'staff') tabs.push('reports')
+  if (S.staff) tabs.push('supply')
   if (S.manage) tabs.push('team')
   if (S.dj) tabs.push('music')
   tab =
@@ -199,6 +207,13 @@ function render() {
         `<a href="#${t}" class="${tab === t ? 'active' : ''}">${labels[t]}</a>`,
     )
     .join('')
+  const nav = $('nav'),
+    active = nav.querySelector('.active')
+  if (active && nav.scrollWidth > nav.clientWidth)
+    nav.scrollLeft +=
+      active.getBoundingClientRect().left -
+      nav.getBoundingClientRect().left -
+      (nav.clientWidth - active.offsetWidth) / 2
   $('#deck').hidden = tab !== 'music' || !S.dj
   if (!tabs.includes(tab)) {
     view.innerHTML = text('Нет доступа. Выберите доступный раздел.')
@@ -527,7 +542,7 @@ function floor() {
       ),
   )
 }
-let week = 0
+let selectedDay
 const shiftTime = (x) => time(x.starts) + '–' + time(x.ends)
 const shiftTitle = (x) => date(x.starts, false) + ' · ' + shiftTime(x)
 const upcoming = (x) => !x.closed && Date.parse(x.starts) > Date.now()
@@ -674,40 +689,175 @@ function shiftCard(x) {
   )
 }
 
-function shifts() {
-  if (!S.staff) return pausedSchedule()
-  const first = Date.parse(S.today) + week * 604800000
-  const days = new Map()
-  for (const x of S.shifts) {
-    if (Date.parse(x.day) < first || Date.parse(x.day) >= first + 604800000)
-      continue
-    if (!days.has(x.day)) days.set(x.day, [])
-    days.get(x.day).push(x)
+const weekdays = ['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс']
+const shiftName = (x) => x.name || 'Уточняется'
+const isEmptyDay = (shifts) =>
+  S.manage &&
+  shifts.length === 2 &&
+  shifts.every((s) => s.id && !s.worker && upcoming(s))
+
+function calendarDay(day, slots, late) {
+  const num = Number(day.slice(-2))
+  if (!slots) return `<span class="no-schedule">${num}</span>`
+  const current = day === S.calendarToday,
+    selected = day === selectedDay
+  const label =
+    (isEmptyDay(slots) ? 'Добавить день · ' : '') +
+    date(day, false) +
+    ' · ' +
+    slots.map((s) => shiftName(s) + ' ' + shiftTime(s)).join(' · ')
+  const confirmed = slots.length === 2 && slots.every((s) => s.confirmed_at)
+  const names = slots
+    .map(
+      (s) =>
+        `<span class="cal-slot${s.worker === S.me.id ? ' my-slot' : ''}"><strong>${esc(shiftName(s))}</strong><span>${shiftTime(s)}</span></span>`,
+    )
+    .join('')
+  return `<button type="button" class="cal-day${late ? ' late' : ''}" data-day="${day}"
+    aria-label="${esc(label)}" aria-pressed="${selected}" ${current ? 'aria-current="date"' : ''}>
+    <span class="day-number">${num}${confirmed ? '<span title="Обе смены подтверждены">✓</span>' : ''}</span>
+    ${isEmptyDay(slots) ? '<span class="add-day">＋ <span>Добавить день</span></span>' : names}</button>`
+}
+
+function calendarGrid(days) {
+  const start = new Date(S.month + '-01T00:00:00Z')
+  const count = new Date(
+    Date.UTC(start.getUTCFullYear(), start.getUTCMonth() + 1, 0),
+  ).getUTCDate()
+  const offset = (start.getUTCDay() + 6) % 7
+  const range = S.calendarRange[0]
+  const monthLabel =
+    start.toLocaleDateString('ru-RU', { timeZone: 'UTC', month: 'long' }) +
+    ' ' +
+    start.getUTCFullYear()
+  const arrow = (direction, disabled) =>
+    `<button type="button" class="muted" aria-label="${direction < 0 ? 'Предыдущий' : 'Следующий'} месяц" data-month="${direction}" ${disabled ? 'disabled' : ''}>${direction < 0 ? '←' : '→'}</button>`
+  let cells = weekdays
+    .map(
+      (name, i) =>
+        `<span class="weekday${i >= 4 ? ' late' : ''}">${name}</span>`,
+    )
+    .join('')
+  for (let i = 0; i < offset; i++) cells += '<span></span>'
+  for (let n = 1; n <= count; n++) {
+    const day = S.month + '-' + String(n).padStart(2, '0')
+    cells += calendarDay(day, days.get(day), (n + offset - 1) % 7 >= 4)
   }
-  return stack(
-    (S.me.paused
-      ? text('Работа в сменах на паузе. Начатую смену можно завершить.')
-      : assignmentRequests()) +
-      row(
-        week ? button('← Назад', 'week', { id: -1 }) : '',
-        week < 5 ? button('Следующие 7 дней →', 'week', { id: 1 }) : '',
-      ) +
-      [...days]
-        .map(([day, shifts]) => {
-          const d = new Date(day)
-          const late = [0, 5, 6].includes(d.getUTCDay())
-          const weekday = d.toLocaleDateString('ru-RU', {
-            weekday: 'short',
-            timeZone: 'Europe/Moscow',
-          })
-          return (
-            `<section class="shift-day"><h2><span class="${late ? 'late' : ''}">${weekday}</span>${date(day, false)}</h2>` +
-            grid(shifts.map(shiftCard).join('')) +
-            '</section>'
-          )
-        })
+  return `<section class="calendar" aria-label="Календарь смен">
+    <div class="row calendar-top"><h2 aria-live="polite">${monthLabel}</h2><div>${arrow(-1, S.month <= range.first)}<button type="button" class="muted" data-month="0">Сегодня</button>${arrow(1, S.month >= range.last)}</div></div>
+    <p>Дневная смена с 12:00, вечерняя с 18:00 · время московское</p>
+    <div class="month-grid">${cells}</div></section>`
+}
+
+function dayDetails(slots) {
+  if (!slots) return text('На этот месяц пока нет расписания.')
+  const title = new Date(selectedDay).toLocaleDateString('ru-RU', {
+    weekday: 'long',
+    day: 'numeric',
+    month: 'long',
+    timeZone: 'UTC',
+  })
+  let details
+  if (isEmptyDay(slots)) {
+    const options = [
+      ['', 'Выберите сотрудника'],
+      ...activeWorkers().map((p) => [p.id, p.name]),
+    ]
+    details = card(
+      'Добавить день',
+      form(
+        'scheduleDay',
+        grid(
+          opts('День · ' + shiftTime(slots[0]), 'uid', options) +
+            opts('Вечер · ' + shiftTime(slots[1]), 'other', options),
+        ),
+        'Назначить обе смены',
+        { shifts: slots.map(pick) },
+      ),
+    )
+  } else {
+    details = grid(
+      slots
+        .map((s) =>
+          S.staff && s.id
+            ? shiftCard(s)
+            : card(
+                esc(shiftName(s)),
+                text((s.slot === 1 ? 'День' : 'Вечер') + ' · ' + shiftTime(s)),
+                'shift',
+              ),
+        )
         .join(''),
+    )
+  }
+  return `<section class="day-details" tabindex="-1"><div class="row"><h2>${title}</h2><a href="#shifts" data-calendar-top>К календарю ↑</a></div>${details}</section>`
+}
+
+function exchangeRequests() {
+  const offers = S.shifts.filter((s) => s.swap_to === S.me.id && upcoming(s))
+  if (!offers.length) return ''
+  return card(
+    'Вам предлагают обмен или замену',
+    list(offers, (s) =>
+      row(
+        esc(s.name) + ' · ' + shiftTitle(s),
+        `<button type="button" class="muted" data-day="${s.day}">Посмотреть</button>`,
+      ),
+    ),
   )
+}
+
+function shifts() {
+  const days = new Map()
+  // Only authenticated staff have separate action data. Never use public names as identifiers.
+  const operational = new Map(
+    S.staff ? S.shifts.map((s) => [s.day + '/' + s.slot, s]) : [],
+  )
+  for (const entry of S.calendar) {
+    if (!days.has(entry.day)) days.set(entry.day, [])
+    days
+      .get(entry.day)
+      .push(operational.get(entry.day + '/' + entry.slot) || entry)
+  }
+  if (!days.has(selectedDay))
+    selectedDay = days.has(S.calendarToday)
+      ? S.calendarToday
+      : days.keys().next().value
+  let actions = ''
+  if (S.me.paused)
+    actions = S.staff
+      ? text('Работа в сменах на паузе. Начатую смену можно завершить.')
+      : pausedSchedule()
+  else if (S.staff) actions = exchangeRequests() + assignmentRequests()
+  const overnight = S.hours.find(
+    (x) => x.day < S.calendarToday && Date.parse(x.ends) > Date.now(),
+  )
+  const live =
+    overnight && selectedDay !== overnight.day
+      ? `<button type="button" class="muted" data-day="${overnight.day}">Сейчас · смена за ${date(overnight.day, false)} до ${time(overnight.ends)}</button>`
+      : ''
+  return stack(
+    live + calendarGrid(days) + actions + dayDetails(days.get(selectedDay)),
+  )
+}
+
+async function changeCalendar(day, month) {
+  if (busy) return
+  busy = true
+  try {
+    selectedDay = day
+    if (month !== S.month) await load(false, month)
+    else render()
+    if (day) {
+      const target = $('.day-details')
+      target?.focus({ preventScroll: true })
+      target?.scrollIntoView({ block: 'start' })
+    } else $('.calendar')?.scrollIntoView({ block: 'nearest' })
+  } catch (e) {
+    notify(e.message)
+  } finally {
+    busy = false
+  }
 }
 
 function previewPhoto(input) {
@@ -1423,9 +1573,6 @@ async function run(b) {
         day.setUTCDate(day.getUTCDate() - ((day.getUTCDay() + 6) % 7))
       if (b.value === 'month') day.setUTCDate(1)
       filter = '?from=' + day.toISOString().slice(0, 10) + '&to=' + S.today
-    } else if (b.op === 'week') {
-      week = Math.max(0, Math.min(5, week + b.id))
-      return render()
     } else if (b.op === 'change') {
       reschedule = b.id
       return render()
@@ -1502,6 +1649,25 @@ async function run(b) {
   }
 }
 document.addEventListener('click', async (e) => {
+  const calendarTarget = e.target.closest(
+    '[data-day],[data-month],[data-calendar-top]',
+  )
+  if (calendarTarget && tab === 'shifts') {
+    e.preventDefault()
+    if (calendarTarget.hasAttribute('data-calendar-top')) {
+      const selected = $('.cal-day[aria-pressed=true]')
+      selected?.focus({ preventScroll: true })
+      $('.calendar')?.scrollIntoView({ block: 'start' })
+      return
+    }
+    const { day, month } = calendarTarget.dataset
+    if (day) return changeCalendar(day, day.slice(0, 7))
+    if (month === '0')
+      return changeCalendar(S.calendarToday, S.calendarToday.slice(0, 7))
+    const d = new Date(S.month + '-01T00:00:00Z')
+    d.setUTCMonth(d.getUTCMonth() + Number(month))
+    return changeCalendar(null, d.toISOString().slice(0, 7))
+  }
   const target = e.target.closest('button[data-action],a[data-demo]')
   if (!target) return
   e.preventDefault()
@@ -1577,7 +1743,8 @@ view.addEventListener('submit', (e) => {
 })
 window.addEventListener('hashchange', () => {
   if (S) {
-    render()
+    if (location.hash === '#shifts') load().catch((e) => notify(e.message))
+    else render()
     window.scrollTo(0, 0)
   }
 })

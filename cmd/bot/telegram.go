@@ -206,6 +206,7 @@ func (a *App) ServeUpdate(up *tbot.Update) error {
 		return send("Трек добавлен.", nil)
 	}
 	rows := [][]object{{appButton("Забронировать стол", c.URL+"/app?view=book"), appButton("Меню", c.URL+"/app?view=menu")}, {appButton("Музыка", c.URL+"/app?view=songs"), appButton("Мои визиты", c.URL+"/app?view=profile")}}
+	rows = append(rows, []object{appButton("График смен", c.URL+"/app?view=shifts")})
 	if role == "staff" || role == "admin" || role == "owner" {
 		rows = append(rows, []object{appButton("Смена", c.URL+"/staff")})
 	}

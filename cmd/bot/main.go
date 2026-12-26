@@ -266,7 +266,10 @@ func (a *App) calendar(now time.Time) error {
 		return e
 	}
 	defer tx.Rollback()
-	for i := -1; i <= 35; i++ {
+	// Finish the last month of the planning window, even across New Year.
+	horizon := now.AddDate(0, 0, 35)
+	last := time.Date(horizon.Year(), horizon.Month()+1, 0, 0, 0, 0, 0, a.loc)
+	for i := -1; i <= 35+last.Day()-horizon.Day(); i++ {
 		d := time.Date(now.Year(), now.Month(), now.Day()+i, 12, 0, 0, 0, a.loc)
 		end, e := closeTime(d, a.cfg.Club.Closing[(int(d.Weekday())+6)%7])
 		if e != nil {
