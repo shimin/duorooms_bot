@@ -1,0 +1,53 @@
+stages:
+  - build
+  - release
+
+variables:
+  PROJECT: duorooms-bot
+  PROJECT_DIR: /srv/${PROJECT}
+  BOT_IMAGE: ${CI_REGISTRY_IMAGE}:${CI_COMMIT_REF_NAME}-${CI_COMMIT_SHORT_SHA}
+
+default:
+  before_script:
+    - docker login -u gitlab-ci-token -p $CI_JOB_TOKEN registry.gitlab.com
+    - export BOT_CONFIG=$(config-with-env deploy/prod.bot.config.yml)
+
+build:
+  stage: build
+  script:
+    - docker build --pull -t $BOT_IMAGE
+      --build-arg GIT_HASH=${CI_COMMIT_SHA}
+      -f build/bot.Dockerfile ./
+    - docker push $BOT_IMAGE
+  only:
+    - master
+  tags:
+    - dev
+
+prod-deploy:
+  stage: release
+  script:
+    - mkdir -p ${PROJECT_DIR}
+    - rm -f ${PROJECT_DIR}/docker-compose.yml
+    - cp deploy/prod.compose.yml ${PROJECT_DIR}/docker-compose.yml
+    - cd ${PROJECT_DIR}
+    - docker-compose up -d
+    - sleep 5
+    - tail logs/bot.log -n 30 | grep -e _message -e _error
+    - docker logs duorooms-bot
+  only:
+    - master
+  tags:
+    - prod
+  when: manual
+
+prod-stop:
+  stage: release
+  script:
+    - cd ${PROJECT_DIR}
+    - docker-compose down
+  only:
+    - master
+  tags:
+    - prod
+  when: manual

@@ -1,0 +1,13 @@
+[Unit]
+Description=Install verified DuoRooms release from GitHub
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=duorooms-ci
+WorkingDirectory=/opt/duorooms
+ExecStart=/usr/local/bin/duorooms-update
+TimeoutStartSec=5min
+PrivateTmp=yes
+ProtectHome=yes

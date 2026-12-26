@@ -1,0 +1,40 @@
+version: '3'
+
+services:
+  redis:
+    image: redis:7.0.4-alpine
+    restart: on-failure
+    # ports:
+    # - '6379:6379'
+    command: redis-server --save 60 1 --loglevel warning
+    volumes:
+      - ./redisdata:/data
+  postgres:
+    image: postgres:14.1-alpine
+    restart: on-failure
+    depends_on:
+      - redis
+    # ports:
+    # - '5432:5432'
+    volumes:
+      - ./pgdata:/var/lib/postgresql/data
+    environment:
+      - POSTGRES_DB=duorooms-bot
+      - POSTGRES_USER=bot
+      - POSTGRES_PASSWORD=${PG_PASSWORD}
+  bot:
+    image: ${BOT_IMAGE}
+    restart: on-failure
+    depends_on:
+      - redis
+      - postgres
+    links:
+      - redis
+      - postgres
+    ports:
+      - 127.0.0.1:12050:12050
+    volumes:
+      - ./logs:/srv/logs
+      - ./media:/srv/media
+    environment:
+      - BOT_CONFIG=${BOT_CONFIG}

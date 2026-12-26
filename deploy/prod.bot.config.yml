@@ -1,0 +1,22 @@
+log:
+  level: debug
+  stdout: false
+  file: true
+  filename: logs/bot.log
+postgres:
+  database: duorooms-bot
+  username: bot
+  password: ${PG_PASSWORD}
+  address: postgres:5432
+redis:
+  address: redis:6379
+  password:
+media:
+  dir: media
+  url: /media
+web:
+  host: 0.0.0.0
+  admin_password: ${ADMIN_PASSWORD}
+  http_port: 12050
+bot:
+  access_token: ${BOT_ACCESS_TOKEN}

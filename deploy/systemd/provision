@@ -1,0 +1,58 @@
+#!/bin/bash
+# One-time provisioning on Debian 13 with fresh local PostgreSQL and Redis.
+# Run as root in deploy/systemd with the Telegram bot token on stdin.
+set -euo pipefail
+umask 077
+read -r token
+token=${token%$'\r'}
+[[ $token =~ ^[0-9]+:[A-Za-z0-9_-]+$ ]]
+[[ ! -e /etc/duorooms/config.yml ]]
+[[ ! -e /opt/duorooms ]]
+[[ $(redis-cli DBSIZE) == 0 ]]
+useradd --system --user-group --home-dir /var/lib/duorooms --shell /usr/sbin/nologin duorooms
+useradd --system --user-group --no-create-home --shell /usr/sbin/nologin duorooms-ci
+install -d -m 755 -o duorooms-ci -g duorooms-ci /opt/duorooms
+install -m 755 update /usr/local/bin/duorooms-update
+echo 'duorooms-ci ALL=(root) NOPASSWD: /usr/bin/systemctl restart duorooms.service' > /etc/sudoers.d/duorooms
+chmod 440 /etc/sudoers.d/duorooms
+visudo -cf /etc/sudoers.d/duorooms
+
+pgpass=$(openssl rand -hex 32)
+redispass=$(openssl rand -hex 32)
+install -d -m 700 /etc/duorooms
+cat > /etc/duorooms/config.yml <<YAML
+log:
+  level: info
+  stdout: true
+postgres:
+  database: duorooms
+  username: duorooms
+  password: "$pgpass"
+  address: 127.0.0.1:5432
+redis:
+  address: 127.0.0.1:6379
+  password: "$redispass"
+media:
+  dir: media
+  url: /media
+web:
+  host: 127.0.0.1
+  http_port: 12050
+  admin_password: "$(openssl rand -hex 24)"
+bot:
+  access_token: "$token"
+YAML
+runuser -u postgres -- psql -v ON_ERROR_STOP=1 <<SQL
+CREATE ROLE duorooms LOGIN PASSWORD '$pgpass';
+CREATE DATABASE duorooms OWNER duorooms;
+SQL
+printf 'requirepass %s\n' "$redispass" > /etc/redis/duorooms.conf
+chown root:redis /etc/redis/duorooms.conf
+chmod 640 /etc/redis/duorooms.conf
+echo 'include /etc/redis/duorooms.conf' >> /etc/redis/redis.conf
+systemctl restart redis-server
+REDISCLI_AUTH="$redispass" redis-cli ping
+install -m 644 duorooms.service duorooms-update.service duorooms-update.timer /etc/systemd/system/
+systemctl daemon-reload
+systemctl enable duorooms.service
+systemctl enable --now duorooms-update.timer

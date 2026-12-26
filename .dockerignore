@@ -1,0 +1,14 @@
+.git
+.env*
+config.*.yml
+pgdata
+redisdata
+**/node_modules
+**/media
+**/static
+!cmd/bot/static
+cmd/bot/static/*
+!cmd/bot/static/keep
+frontend/template
+*.key
+*.pem
