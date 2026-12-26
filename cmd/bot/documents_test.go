@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"image/png"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -9,6 +10,47 @@ import (
 	"github.com/shimin/tbot"
 	"gopkg.in/yaml.v3"
 )
+
+func TestSiteArtwork(t *testing.T) {
+	a := &App{}
+	a.cfg.Club.Policy = "Политика"
+	a.cfg.Club.Consent = "Согласие"
+	router := a.router()
+	get := func(path string) *httptest.ResponseRecorder {
+		t.Helper()
+		w := httptest.NewRecorder()
+		router.ServeHTTP(w, httptest.NewRequest("GET", path, nil))
+		if w.Code != 200 {
+			t.Fatalf("%s returned %d", path, w.Code)
+		}
+		return w
+	}
+	for _, path := range []string{"/", "/app", "/staff", "/music", "/policy", "/consent"} {
+		w := get(path)
+		for _, icon := range []string{"/favicon.svg", "/favicon.ico", "/apple-touch-icon.png"} {
+			if !strings.Contains(w.Body.String(), `href="`+icon+`"`) {
+				t.Errorf("%s missing %s", path, icon)
+			}
+		}
+		if csp := w.Header().Get("Content-Security-Policy"); csp != "" && !strings.Contains(csp, "img-src 'self'") {
+			t.Errorf("%s blocks its own icon", path)
+		}
+	}
+	for path, want := range map[string]string{
+		"/favicon.svg": "image/svg+xml", "/favicon.ico": "image/x-icon",
+		"/apple-touch-icon.png": "image/png", "/lounge.webp?v=2": "image/webp",
+	} {
+		w := get(path)
+		if w.Header().Get("Content-Type") != want || w.Body.Len() == 0 {
+			t.Errorf("%s missing or unexpected content type", path)
+		}
+	}
+	cfg, err := png.DecodeConfig(get("/apple-touch-icon.png").Body)
+	check(t, err)
+	if cfg.Width != 180 || cfg.Height != 180 {
+		t.Fatal("invalid touch icon size")
+	}
+}
 
 func TestDocumentPublication(t *testing.T) {
 	a := &App{}

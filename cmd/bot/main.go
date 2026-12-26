@@ -176,11 +176,18 @@ func (a *App) router() http.Handler {
 		w.Write(img)
 	})
 	m.HandleFunc("GET /readyz", a.readiness)
-	m.HandleFunc("GET /lounge.webp", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "image/webp")
-		w.Header().Set("Cache-Control", "public, max-age=3600")
-		http.ServeFileFS(w, r, files, "web/lounge.webp")
-	})
+	for name, contentType := range map[string]string{
+		"lounge.webp":          "image/webp",
+		"favicon.svg":          "image/svg+xml",
+		"favicon.ico":          "image/x-icon",
+		"apple-touch-icon.png": "image/png",
+	} {
+		m.HandleFunc("GET /"+name, func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", contentType)
+			w.Header().Set("Cache-Control", "public, max-age=3600")
+			http.ServeFileFS(w, r, files, "web/"+name)
+		})
+	}
 	m.HandleFunc("GET /2k-dj.zip", djExtension)
 	m.HandleFunc("GET /build-info", func(w http.ResponseWriter, r *http.Request) {
 		reply(w, map[string]string{"git_hash": GitHash, "build_date": BuildDate})

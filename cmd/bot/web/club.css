@@ -143,14 +143,16 @@ footer {
   border-radius: 32px;
 }
 .art {
-  background: #020b1e;
+  --shadow: #10120e;
+  --photo: url('/lounge.webp?v=2');
+  background: var(--shadow);
   min-height: 570px;
 }
 .art::before {
   content: '';
   position: absolute;
   inset: 0 -4% 0 4%;
-  background: url('/lounge.webp') 72% center / cover no-repeat;
+  background: var(--photo) 72% center / cover no-repeat;
   mask-image: linear-gradient(to right, transparent, black 14%);
 }
 .hero-copy {
@@ -979,8 +981,8 @@ details[id^='batch-'] {
     inset: 9% -3% 0 3%;
     background-position: 66% center;
     background-image:
-      linear-gradient(#020b1e, transparent 12%),
-      url('/lounge.webp');
+      linear-gradient(var(--shadow), transparent 12%),
+      var(--photo);
   }
 }
 .document {

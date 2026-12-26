@@ -37,10 +37,13 @@ func (a *App) document(title, body string) http.HandlerFunc {
 			return
 		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'self'; base-uri 'none'; form-action 'none'")
+		w.Header().Set("Content-Security-Policy", "default-src 'none'; img-src 'self'; style-src 'self'; base-uri 'none'; form-action 'none'")
 		fmt.Fprintf(w, `<!doctype html>
 <html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>%s · Две комнаты</title><link rel="stylesheet" href="/club.css"></head>
+<title>%s · Две комнаты</title><link rel="stylesheet" href="/club.css">
+<link rel="icon" href="/favicon.ico" sizes="16x16 32x32 48x48">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml" sizes="any">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png"></head>
 <body><main class="wrap document">
 <header><a class="brand" href="/">Две комнаты</a><span>Чебоксары · 18+</span></header>
 <h1>%s</h1>
