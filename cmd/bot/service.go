@@ -30,9 +30,14 @@ func (a *App) serviceTask(tx *sql.Tx, worker int64, key, text string, buttons []
 	if err = rows.Err(); err != nil {
 		return err
 	}
-	kb := [][]object{{appButton("Открыть зал", a.cfg.Club.URL+"/staff")}}
-	if len(buttons) > 0 {
-		kb = append([][]object{buttons}, kb...)
+	hall := appButton("🛎️ Открыть зал", a.cfg.Club.URL+"/staff")
+	buttons = append(buttons, hall)
+	if len(buttons)%2 != 0 {
+		buttons = append(buttons, actionButton("🏠 Меню", "menu:open"))
+	}
+	var kb [][]object
+	for i := 0; i < len(buttons); i += 2 {
+		kb = append(kb, buttons[i:i+2])
 	}
 	for _, id := range recipients {
 		if err = job(tx, fmt.Sprintf("%s:%d", key, id), id, object{"text": text, "reply_markup": object{"inline_keyboard": kb}}, time.Now()); err != nil {
@@ -57,7 +62,7 @@ func (a *App) bookingDecision(tx *sql.Tx, b Action) error {
 	if b.PS {
 		msg = "Бронь подтверждена!"
 	}
-	return job(tx, fmt.Sprintf("booking-decision:%d", b.ID), uid, object{"text": fmt.Sprintf("%s Стол №%d · %s", msg, desk, start.In(a.loc).Format("02.01 15:04"))}, time.Now())
+	return job(tx, fmt.Sprintf("booking-decision:%d", b.ID), uid, object{"text": fmt.Sprintf("%s\n\n🪑 Стол №%d\n📅 %s", msg, desk, start.In(a.loc).Format("02.01 в 15:04"))}, time.Now())
 }
 
 func (a *App) requestSeat(tx *sql.Tx, u User, b Action, worker int64) error {
@@ -80,7 +85,7 @@ func (a *App) requestSeat(tx *sql.Tx, u User, b Action, worker int64) error {
 	if b.PS {
 		scope = "общий счёт"
 	}
-	return a.serviceTask(tx, worker, fmt.Sprintf("seat:%d", id), fmt.Sprintf("Проверьте посадку и возраст 18+ · стол №%d · %s · %s", b.Desk, u.Name, scope), []object{callback("Посадить · 18+", "seatOK", id), callback("Отклонить", "seatNo", id)})
+	return a.serviceTask(tx, worker, fmt.Sprintf("seat:%d", id), fmt.Sprintf("🪑 Посадка · стол №%d\n\n%s · %s\nУбедитесь, что гостю исполнилось 18 лет.", b.Desk, u.Name, scope), []object{callback("✅ Посадить", "seatOK", id), callback("✖️ Отклонить", "seatNo", id)})
 }
 func (a *App) seat(tx *sql.Tx, b Action) error {
 	var req int64
@@ -121,8 +126,8 @@ func (a *App) seat(tx *sql.Tx, b Action) error {
 	if req == 0 {
 		return nil
 	}
-	return job(tx, fmt.Sprintf("seat-result:%d", req), b.UID, object{"text": fmt.Sprintf("Посадка подтверждена · стол №%d. Можно заказывать.", b.Desk),
-		"reply_markup": object{"inline_keyboard": [][]object{{appButton("Меню", a.cfg.Club.URL+"/app?view=menu")}}}}, time.Now())
+	return job(tx, fmt.Sprintf("seat-result:%d", req), b.UID, object{"text": fmt.Sprintf("🪑 Стол №%d · вы на месте\n\nМожно заказывать.", b.Desk),
+		"reply_markup": object{"inline_keyboard": [][]object{{appButton("🍵 Меню", a.cfg.Club.URL+"/app?view=menu")}}}}, time.Now())
 }
 
 type OrderItem struct {
@@ -204,7 +209,7 @@ func (a *App) place(tx *sql.Tx, u User, b Action, now time.Time, shift, worker i
 			return problem("Цена изменилась. Обновите меню и проверьте сумму перед отправкой")
 		}
 	}
-	return a.serviceTask(tx, worker, fmt.Sprintf("order:%d", batch), fmt.Sprintf("Заказ №%d · стол №%d\n%s", batch, desk, strings.Join(desc, "\n")), []object{callback("Взять в работу", "acceptBatch", batch)})
+	return a.serviceTask(tx, worker, fmt.Sprintf("order:%d", batch), fmt.Sprintf("🧾 Заказ №%d · стол №%d\n\n%s", batch, desk, strings.Join(desc, "\n")), []object{callback("✅ Принять", "acceptBatch", batch)})
 }
 
 func (a *App) orderQR(w http.ResponseWriter, r *http.Request, u User) {

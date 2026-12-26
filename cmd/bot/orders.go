@@ -174,7 +174,7 @@ func (a *App) apply(tx *sql.Tx, u User, b Action, now time.Time, shift, worker i
 				return err
 			}
 		}
-		return a.serviceTask(tx, worker, fmt.Sprintf("booking:%d", booking), fmt.Sprintf("Заявка на бронь · стол №%d · %s · гостей %d. Свяжитесь с гостем и подтвердите бронь в зале.", b.Desk, start.Format("02.01 15:04"), b.Seats), nil)
+		return a.serviceTask(tx, worker, fmt.Sprintf("booking:%d", booking), fmt.Sprintf("🛋️ Новая бронь · стол №%d\n\n📅 %s\n👥 Гостей — %d\n\nПозвоните гостю и подтвердите бронь в зале.", b.Desk, start.Format("02.01 в 15:04"), b.Seats), nil)
 	case "retryBooking", "missed":
 		if !u.manager() && !onDuty {
 			return denied

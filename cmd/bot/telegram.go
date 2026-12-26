@@ -37,7 +37,6 @@ func (a *App) OnTBotError(e error) {
 type object = map[string]any
 
 func keyboard(rows ...[]object) object { return object{"keyboard": rows, "resize_keyboard": true} }
-func button(s string) object           { return object{"text": s} }
 func appButton(s, url string) object   { return object{"text": s, "web_app": object{"url": url}} }
 
 var phoneFormat = regexp.MustCompile(`^\+?[0-9]{7,15}$`)
@@ -46,6 +45,9 @@ func (a *App) ServeUpdate(up *tbot.Update) error {
 	if q := up.CallbackQuery; q != nil {
 		if q.From == nil || q.Message == nil || q.Message.Chat == nil || q.Message.Chat.Type != tbot.ChatTypePrivate || q.Message.Chat.ID != q.From.ID {
 			return nil
+		}
+		if strings.HasPrefix(q.Data, "menu:") || strings.HasPrefix(q.Data, "signup:") {
+			return a.menuCallback(up.ID, q)
 		}
 		if op, raw, ok := strings.Cut(q.Data, ":"); ok && (op == "seatOK" || op == "seatNo" || op == "acceptBatch") {
 			id, err := strconv.ParseInt(raw, 10, 64)
@@ -79,12 +81,15 @@ func (a *App) ServeUpdate(up *tbot.Update) error {
 		}
 		return nil
 	}
-	m := up.Message
+	return a.telegramMessage(up.ID, up.Message, 0, 0)
+}
+
+func (a *App) telegramMessage(updateID int64, m *tbot.Message, editID int64, desk int) error {
 	if m == nil || m.From == nil || m.Chat == nil || m.Chat.Type != tbot.ChatTypePrivate || m.Chat.ID != m.From.ID {
 		return nil
 	}
 	id := m.From.ID
-	key := fmt.Sprintf("reply:%d", up.ID)
+	key := fmt.Sprintf("reply:%d", updateID)
 	tx, e := a.db.Begin()
 	if e != nil {
 		return e
@@ -94,19 +99,23 @@ func (a *App) ServeUpdate(up *tbot.Update) error {
 	if e = tx.QueryRow("select exists(select from jobs where key=$1)", key).Scan(&seen); e != nil || seen {
 		return e
 	}
-	send := func(text string, markup object) error {
-		body := object{"text": text}
-		if markup != nil {
-			body["reply_markup"] = markup
-		}
+	queue := func(body object) error {
 		if e := job(tx, key, id, body, time.Now()); e != nil {
 			return e
 		}
 		return tx.Commit()
 	}
+	send := func(text string, markup object) error {
+		body := object{"text": text}
+		if markup != nil {
+			body["reply_markup"] = markup
+		}
+		return queue(body)
+	}
 	c := a.cfg.Club
 	if m.Text == "/id" {
-		return send(fmt.Sprintf("Ваш Telegram ID — %d", id), nil)
+		number := strconv.FormatInt(id, 10)
+		return queue(menuBody("<b>Номер гостя</b>\n\n<code>"+number+"</code>", inline([]object{{"text": "📋 Скопировать номер", "copy_text": object{"text": number}}})))
 	}
 	// Do not hold the venue lock while downloading Telegram audio. Its
 	// eventual insertion goes through perform(), which rechecks membership.
@@ -122,7 +131,7 @@ func (a *App) ServeUpdate(up *tbot.Update) error {
 		return e
 	}
 	if a.tg != nil && !a.publicReady() && m.Text != "/revoke" && m.Text != "Отозвать согласие" && m.Text != "/stop" {
-		return send("2K семья · Чебоксары\nБот на связи. Вход в приложение откроется после настройки защищённого соединения. Попробуйте /start позже. Бронь по телефону 37-62-18 · 18+.", nil)
+		return send("2K семья · Чебоксары\n\nПриложение временно недоступно. Загляните чуть позже.\n\n☎️ Бронь по телефону 37-62-18 · 18+", nil)
 	}
 	if m.Text == "/revoke" || m.Text == "Отозвать согласие" {
 		msg, err := withdrawMembership(tx, id)
@@ -139,8 +148,11 @@ func (a *App) ServeUpdate(up *tbot.Update) error {
 		}
 	}
 	if !registered {
+		if m.Text == "/help" && editID == 0 {
+			return queue(menuBody(helpText, inline([]object{actionButton("🪪 Мой номер", "menu:id"), actionButton("🏠 Меню", "menu:open")})))
+		}
 		if !a.cfg.canRegister() {
-			msg := "Две комнаты · Чебоксары\nРегистрация пока закрыта. Бронь по телефону 37-62-18. Строго 18+."
+			msg := "Две комнаты · Чебоксары\n\nРегистрация пока закрыта.\n\n☎️ Бронь по телефону 37-62-18 · 18+"
 			if strings.TrimSpace(c.Policy) != "" {
 				msg += "\nПолитика — " + c.URL + "/policy"
 			}
@@ -155,7 +167,7 @@ func (a *App) ServeUpdate(up *tbot.Update) error {
  on conflict(uid) do update set version=excluded.version,expires=excluded.expires`, id, version); e != nil {
 				return e
 			}
-			return send("Ознакомьтесь с отдельным согласием на обработку персональных данных\n"+c.URL+"/consent\nПолитика — "+c.URL+"/policy\nОтзыв согласия — /revoke. Он останавливает членство и отменяет брони без посадки. При повторной регистрации будет действовать базовая категория.", keyboard([]object{button("Согласен · " + version[:12]), button("Отказаться")}))
+			return queue(a.consentPrompt(version))
 		}
 		if m.Text == "Отказаться" {
 			if _, e = tx.Exec("delete from registration_steps where uid=$1", id); e != nil {
@@ -164,7 +176,7 @@ func (a *App) ServeUpdate(up *tbot.Update) error {
 			if _, e = tx.Exec("update member set consent=null,agreed=null where id=$1 and registered is null", id); e != nil {
 				return e
 			}
-			return send("Регистрация отменена. Бронь по телефону 37-62-18.", object{"remove_keyboard": true})
+			return send("Регистрация отменена.\n\n☎️ Бронь по телефону 37-62-18", object{"remove_keyboard": true})
 		}
 		if m.Text == "Согласен · "+version[:12] {
 			step, err := tx.Exec("delete from registration_steps where uid=$1 and version=$2 and expires>now()", id, version)
@@ -172,7 +184,7 @@ func (a *App) ServeUpdate(up *tbot.Update) error {
 				return err
 			}
 			if n, _ := step.RowsAffected(); n == 0 {
-				return send("Подтвердите возраст и ознакомьтесь с актуальным согласием.", keyboard([]object{button("Мне есть 18 лет")}))
+				return queue(agePrompt())
 			}
 			if _, e = tx.Exec(`insert into member(id,name,consent,agreed) values($1,$2,$3,now()) on conflict(id) do update set name=$2,consent=$3,agreed=now()`, id, m.From.FirstName, version); e != nil {
 				return e
@@ -180,10 +192,10 @@ func (a *App) ServeUpdate(up *tbot.Update) error {
 			if _, e = tx.Exec("insert into consent_log values($1,'age18-consent',$2,now())", id, version); e != nil {
 				return e
 			}
-			return send("Отправьте свой номер кнопкой ниже.", keyboard([]object{{"text": "Поделиться телефоном", "request_contact": true}}))
+			return send("Остался один шаг.\n\nПоделитесь своим номером телефона с помощью кнопки ниже.", keyboard([]object{{"text": "📱 Поделиться номером", "request_contact": true}}))
 		}
 		if m.Contact == nil || consent != version {
-			return send("Две комнаты · Чебоксары\nВход с 18 лет. Подтвердите возраст для регистрации.", keyboard([]object{button("Мне есть 18 лет")}))
+			return queue(agePrompt())
 		}
 		if m.Contact.UserID != id || !phoneFormat.MatchString(m.Contact.PhoneNumber) {
 			return send("Нужен собственный контакт Telegram.", nil)
@@ -199,7 +211,7 @@ func (a *App) ServeUpdate(up *tbot.Update) error {
 	}
 	if v, ok := strings.CutPrefix(m.Text, "/start order_"); ok && (role == "staff" || role == "admin" || role == "owner") {
 		if n, err := strconv.ParseInt(v, 10, 64); err == nil && n > 0 {
-			return send(fmt.Sprintf("Заказ №%d", n), object{"inline_keyboard": [][]object{{appButton("Проверить заказ", fmt.Sprintf("%s/staff?order=%d", c.URL, n))}}})
+			return send(fmt.Sprintf("Заказ №%d", n), object{"inline_keyboard": [][]object{{appButton("🧾 Проверить заказ", fmt.Sprintf("%s/staff?order=%d", c.URL, n))}}})
 		}
 	}
 	if m.Text == "/login" || m.Text == "Вход на компьютере" {
@@ -210,13 +222,13 @@ func (a *App) ServeUpdate(up *tbot.Update) error {
 		if _, e = tx.Exec("insert into sessions values($1,$2,'code',now()+interval '3 minutes')", digest(code), id); e != nil {
 			return e
 		}
-		return send("Одноразовый код на 3 минуты для "+c.URL+"/app\n"+code+"\nНикому не сообщайте код.", nil)
+		return queue(menuBody("<b>Вход с компьютера</b>\n\nОдноразовый код\n<code>"+code+"</code>\n\nДействует 3 минуты. Никому не сообщайте код.", inline([]object{{"text": "📋 Копировать", "copy_text": object{"text": code}}, {"text": "🌐 Войти", "url": c.URL + "/app"}})))
 	}
 	if m.Text == "/stop" {
 		if _, e = tx.Exec("update member set marketing=false,announcements=false where id=$1", id); e != nil {
 			return e
 		}
-		return send("Уведомления об акциях отключены.", nil)
+		return send("Анонсы смен и уведомления об акциях отключены.", inline([]object{actionButton("🏠 Главное меню", "menu:home:0")}))
 	}
 	if len(m.Photo) > 0 && role != "guest" {
 		shiftID, _ := strconv.ParseInt(strings.TrimSpace(m.Caption), 10, 64)
@@ -256,19 +268,10 @@ func (a *App) ServeUpdate(up *tbot.Update) error {
 		}
 		return send("Трек добавлен.", nil)
 	}
-	rows := [][]object{{appButton("Забронировать стол", c.URL+"/app?view=book"), appButton("Меню", c.URL+"/app?view=menu")}, {appButton("Музыка", c.URL+"/app?view=songs"), appButton("Мои визиты", c.URL+"/app?view=profile")}}
-	rows = append(rows, []object{appButton("График смен", c.URL+"/app?view=shifts")})
-	var desk int
-	if err := tx.QueryRow("delete from table_hint where uid=$1 and expires>now() returning desk", id).Scan(&desk); err == nil {
-		rows = append([][]object{{appButton(fmt.Sprintf("Я за столом №%d", desk), fmt.Sprintf("%s/app?table=%d&view=menu", c.URL, desk))}}, rows...)
-	} else if err != sql.ErrNoRows {
-		return err
-	}
-	if role == "staff" || role == "admin" || role == "owner" {
-		rows = append(rows, []object{appButton("Смена", c.URL+"/staff")})
-	}
-	if role == "owner" || role == "dj" {
-		rows = append(rows, []object{appButton("DJ-пульт", c.URL+"/music")})
+	if editID == 0 && m.Text != "/help" {
+		if err := tx.QueryRow("delete from table_hint where uid=$1 and expires>now() returning desk", id).Scan(&desk); err != nil && err != sql.ErrNoRows {
+			return err
+		}
 	}
 	// A reply-keyboard Web App has no signed initData. Only contact
 	// sharing uses that keyboard. Launch Mini Apps via inline buttons.
@@ -277,7 +280,11 @@ func (a *App) ServeUpdate(up *tbot.Update) error {
 			return e
 		}
 	}
-	return send("Две комнаты · Чебоксары\nЧто планируем сегодня?\n/id — мой номер гостя · /login — вход с компьютера · /stop — отписка · /revoke — отозвать согласие и остановить членство", object{"inline_keyboard": rows})
+	body := a.menuPage(role, desk, m.Text == "/help")
+	if editID > 0 {
+		body["message_id"] = editID
+	}
+	return queue(body)
 }
 
 func (a *App) background(ctx context.Context) {
@@ -352,9 +359,9 @@ func (a *App) schedule(now time.Time) error {
    )
    insert into jobs(key,recipient,body)
    select 'booking:'||b.id||':retry:'||b.attempts||':'||m.id,m.id,
-   jsonb_build_object('text','Повторный звонок · стол №'||b.desk||'. Проверьте заявку в разделе «Зал».',
+   jsonb_build_object('text','☎️ Повторный звонок'||chr(10)||chr(10)||'Стол №'||b.desk||' · свяжитесь с гостем.',
    'reply_markup',jsonb_build_object('inline_keyboard',jsonb_build_array(jsonb_build_array(
-   jsonb_build_object('text','Открыть зал','web_app',jsonb_build_object('url',$1::text||'/staff'))))))
+   jsonb_build_object('text','🛎️ Открыть зал','web_app',jsonb_build_object('url',$1::text||'/staff'))))))
    from due b cross join member m where m.registered is not null and (m.id in (select worker from duty)
    or (m.role in ('owner','admin') and not exists(select from duty d join member w on w.id=d.worker where w.registered is not null))) on conflict do nothing`, a.cfg.Club.URL); e != nil {
 		return e
@@ -410,7 +417,9 @@ func (a *App) dispatch() bool {
 	if uid != 0 {
 		msg["chat_id"] = uid
 	}
-	if msg["message_id"] != nil {
+	if msg["message_id"] != nil && msg["photo"] == nil {
+		method = "editMessageText"
+	} else if msg["message_id"] != nil {
 		method = "editMessageMedia"
 	} else if msg["photo"] != nil {
 		method = "sendPhoto"

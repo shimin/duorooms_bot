@@ -111,8 +111,8 @@ func (a *App) assign(tx *sql.Tx, id, worker int64, accepted bool) error {
 		return nil
 	}
 	callback := fmt.Sprintf("assignment:%d:%d", id, rev)
-	caption := fmt.Sprintf("Вам назначена смена %s–%s по Москве. Подтвердите, что вы в курсе.", starts.In(a.loc).Format("02.01.2006 с 15:04"), ends.In(a.loc).Format("15:04"))
-	return job(tx, callback, worker, object{"text": caption, "reply_markup": object{"inline_keyboard": [][]object{{{"text": "Подтвердить", "callback_data": callback}}}}}, time.Now())
+	caption := fmt.Sprintf("📅 Новая смена\n\n%s–%s по Москве.\nПодтвердите, что сможете выйти.", starts.In(a.loc).Format("02.01.2006 с 15:04"), ends.In(a.loc).Format("15:04"))
+	return job(tx, callback, worker, object{"text": caption, "reply_markup": object{"inline_keyboard": [][]object{{{"text": "✅ Подтвердить смену", "callback_data": callback}}}}}, time.Now())
 }
 
 func confirmShift(tx *sql.Tx, u User, b Action) error {
