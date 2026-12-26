@@ -227,6 +227,7 @@ func (a *App) router() http.Handler {
 	}))
 	m.HandleFunc("POST /api/login", a.login)
 	m.HandleFunc("GET /api/state", a.auth(a.state))
+	m.HandleFunc("GET /api/session", a.auth(func(w http.ResponseWriter, r *http.Request, u User) { reply(w, u.ID) }))
 	m.HandleFunc("GET /api/order-qr/{id}", a.auth(a.orderQR))
 	m.HandleFunc("GET /api/client-report", a.auth(a.clientReport))
 	m.HandleFunc("POST /api/action", a.auth(a.action))

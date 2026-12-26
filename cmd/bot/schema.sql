@@ -195,3 +195,8 @@ CREATE TABLE IF NOT EXISTS order_batch (
  line bigint PRIMARY KEY REFERENCES orders, batch bigint NOT NULL REFERENCES orders
 );
 CREATE INDEX IF NOT EXISTS batch_lines ON order_batch(batch);
+
+-- A fresh 18+ acknowledgment must precede each consent, including rejoining.
+CREATE TABLE IF NOT EXISTS registration_steps (
+ uid bigint PRIMARY KEY, version text NOT NULL, expires timestamptz NOT NULL
+);

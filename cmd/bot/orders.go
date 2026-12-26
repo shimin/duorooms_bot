@@ -134,6 +134,15 @@ func (a *App) perform(uid int64, b Action) error {
 func (a *App) apply(tx *sql.Tx, u User, b Action, now time.Time, shift, worker int64) error {
 	onDuty := shift != 0 && (u.manager() || u.Role == "staff" && worker == u.ID)
 	switch b.Op {
+	case "withdraw":
+		if u.Role != "guest" || b.UID != 0 || a.demo {
+			return denied
+		}
+		msg, err := withdrawMembership(tx, u.ID)
+		if err != nil {
+			return err
+		}
+		return job(tx, "withdraw:"+fmt.Sprint(u.ID)+":"+b.Key, u.ID, object{"text": msg, "reply_markup": object{"remove_keyboard": true}}, now)
 	case "book", "rebook":
 		start, e := time.ParseInLocation("2006-01-02T15:04", b.Date, a.loc)
 		if e != nil || start.Before(now) || start.After(now.AddDate(0, 0, 30)) || start.Minute()%15 != 0 || b.Seats < 1 {

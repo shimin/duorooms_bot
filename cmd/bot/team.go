@@ -75,7 +75,7 @@ func (a *App) team(tx *sql.Tx, u User, b Action, now time.Time) error {
 			return denied
 		}
 		if b.Op == "tier" {
-			return exec(tx, "update member set tier=$1,hookah=$2,tea=$3 where id=$4", b.Value, b.Amount, b.Rate, b.UID)
+			return exec(tx, "update member set tier=$1,hookah=$2,tea=$3 where id=$4 and registered is not null", b.Value, b.Amount, b.Rate, b.UID)
 		}
 		if b.Amount == nil || b.Rate == nil || b.TeaRate == nil {
 			return denied

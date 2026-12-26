@@ -108,6 +108,13 @@ func (a *App) ServeUpdate(up *tbot.Update) error {
 	if m.Text == "/id" {
 		return send(fmt.Sprintf("Ваш Telegram ID — %d", id), nil)
 	}
+	// Do not hold the venue lock while downloading Telegram audio. Its
+	// eventual insertion goes through perform(), which rechecks membership.
+	if m.Audio == nil && m.Document == nil {
+		if _, e = tx.Exec("select pg_advisory_xact_lock(206212)"); e != nil {
+			return e
+		}
+	}
 	var role, consent string
 	var registered bool
 	e = tx.QueryRow("select role,coalesce(consent,''),registered is not null from member where id=$1", id).Scan(&role, &consent, &registered)
@@ -118,16 +125,11 @@ func (a *App) ServeUpdate(up *tbot.Update) error {
 		return send("2K семья · Чебоксары\nБот на связи. Вход в приложение откроется после настройки защищённого соединения. Попробуйте /start позже. Бронь по телефону 37-62-18 · 18+.", nil)
 	}
 	if m.Text == "/revoke" || m.Text == "Отозвать согласие" {
-		if _, e = tx.Exec("update member set phone=null,registered=null,consent=null,agreed=null,marketing=false,announcements=false,name='Гость' where id=$1", id); e != nil {
-			return e
+		msg, err := withdrawMembership(tx, id)
+		if err != nil {
+			return err
 		}
-		if _, e = tx.Exec("delete from sessions where uid=$1", id); e != nil {
-			return e
-		}
-		if _, e = tx.Exec("insert into consent_log values($1,'withdraw',$2,now())", id, consent); e != nil {
-			return e
-		}
-		return send("Согласие отозвано. Телефон удалён, рассылка отключена. Для регистрации — /start.", object{"remove_keyboard": true})
+		return send(msg, object{"remove_keyboard": true})
 	}
 	if v, ok := strings.CutPrefix(m.Text, "/start table_"); ok && (registered || a.cfg.canRegister()) {
 		if n, err := strconv.Atoi(v); err == nil && n >= 1 && n <= 11 {
@@ -149,15 +151,29 @@ func (a *App) ServeUpdate(up *tbot.Update) error {
 		}
 		version := a.cfg.documentVersion()
 		if m.Text == "Мне есть 18 лет" {
-			return send("Ознакомьтесь с отдельным согласием на обработку персональных данных\n"+c.URL+"/consent\nПолитика — "+c.URL+"/policy\nОтзыв согласия — /revoke", keyboard([]object{button("Согласен · " + version[:12]), button("Отказаться")}))
+			if _, e = tx.Exec(`insert into registration_steps values($1,$2,now()+interval '30 minutes')
+ on conflict(uid) do update set version=excluded.version,expires=excluded.expires`, id, version); e != nil {
+				return e
+			}
+			return send("Ознакомьтесь с отдельным согласием на обработку персональных данных\n"+c.URL+"/consent\nПолитика — "+c.URL+"/policy\nОтзыв согласия — /revoke. Он останавливает членство и отменяет брони без посадки. При повторной регистрации будет действовать базовая категория.", keyboard([]object{button("Согласен · " + version[:12]), button("Отказаться")}))
 		}
 		if m.Text == "Отказаться" {
+			if _, e = tx.Exec("delete from registration_steps where uid=$1", id); e != nil {
+				return e
+			}
 			if _, e = tx.Exec("update member set consent=null,agreed=null where id=$1 and registered is null", id); e != nil {
 				return e
 			}
 			return send("Регистрация отменена. Бронь по телефону 37-62-18.", object{"remove_keyboard": true})
 		}
 		if m.Text == "Согласен · "+version[:12] {
+			step, err := tx.Exec("delete from registration_steps where uid=$1 and version=$2 and expires>now()", id, version)
+			if err != nil {
+				return err
+			}
+			if n, _ := step.RowsAffected(); n == 0 {
+				return send("Подтвердите возраст и ознакомьтесь с актуальным согласием.", keyboard([]object{button("Мне есть 18 лет")}))
+			}
 			if _, e = tx.Exec(`insert into member(id,name,consent,agreed) values($1,$2,$3,now()) on conflict(id) do update set name=$2,consent=$3,agreed=now()`, id, m.From.FirstName, version); e != nil {
 				return e
 			}
@@ -172,11 +188,8 @@ func (a *App) ServeUpdate(up *tbot.Update) error {
 		if m.Contact.UserID != id || !phoneFormat.MatchString(m.Contact.PhoneNumber) {
 			return send("Нужен собственный контакт Telegram.", nil)
 		}
-		if _, e = tx.Exec("select pg_advisory_xact_lock(206212)"); e != nil {
-			return e
-		}
 		phone := "+" + strings.TrimPrefix(m.Contact.PhoneNumber, "+")
-		res, e := tx.Exec("update member set phone=$1,registered=now() where id=$2 and consent=$3 and not exists(select from member where phone=$1 and registered is not null)", phone, id, version)
+		res, e := tx.Exec("update member set phone=$1,registered=now(),tier='base',hookah=null,tea=null where id=$2 and consent=$3 and registered is null and not exists(select from member where phone=$1 and registered is not null)", phone, id, version)
 		if e != nil {
 			return e
 		}
@@ -264,7 +277,7 @@ func (a *App) ServeUpdate(up *tbot.Update) error {
 			return e
 		}
 	}
-	return send("Две комнаты · Чебоксары\nЧто планируем сегодня?\n/id — мой номер гостя · /login — вход с компьютера · /stop — отписка · /revoke — отзыв согласия", object{"inline_keyboard": rows})
+	return send("Две комнаты · Чебоксары\nЧто планируем сегодня?\n/id — мой номер гостя · /login — вход с компьютера · /stop — отписка · /revoke — отозвать согласие и остановить членство", object{"inline_keyboard": rows})
 }
 
 func (a *App) background(ctx context.Context) {
@@ -304,6 +317,7 @@ func (a *App) schedule(now time.Time) error {
 	}
 	for _, q := range []string{
 		"delete from sessions where expires<now()",
+		"delete from registration_steps where expires<=now()",
 		"delete from seating where expires<=now()",
 		"delete from table_hint where expires<=now()",
 		`update jobs j set state='cancelled' where state='pending' and key like 'assignment:%' and not exists(
@@ -386,9 +400,9 @@ func (a *App) dispatch() bool {
 	if e = a.sendTelegram(method, msg, &res); e != nil {
 		var api *tbot.ErrClient
 		if errors.As(e, &api) && api.Code == 429 {
-			a.db.Exec("update jobs set state='pending',due=now()+make_interval(secs=>$2) where key=$1", key, max(1, api.RetryAfter))
+			a.db.Exec("update jobs set state='pending',due=now()+make_interval(secs=>$2) where key=$1 and state='sending'", key, max(1, api.RetryAfter))
 		} else {
-			a.db.Exec("update jobs set state='review',body='{}' where key=$1", key)
+			a.db.Exec("update jobs set state='review',body='{}' where key=$1 and state='sending'", key)
 		}
 		return true
 	}

@@ -107,6 +107,10 @@ async function request(url, body, headers = {}) {
   if (!response.ok) {
     const e = new Error(await response.text())
     e.code = response.status
+    if (e.code === 401 && S)
+      clearSession(
+        'Сеанс завершён. Откройте /start в боте для входа или повторной регистрации.',
+      )
     throw e
   }
   return response.json()
@@ -134,10 +138,26 @@ async function load(silent = false, month = S?.month) {
   S = s
   render()
 }
-function login() {
+function clearSession(message = '') {
+  ++loadNumber
+  disconnect()
+  S = null
+  selectedDay = null
+  filter = ''
+  cart = []
+  cartVisit = null
+  reschedule = 0
+  $('nav').replaceChildren()
+  $('#account').replaceChildren()
+  $('#deck').hidden = true
+  $('#toast').hidden = true
+  login(message)
+}
+function login(message = '') {
   view.innerHTML = card(
     'Вход через Telegram',
-    text('Отправьте боту /login. Одноразовый код действует три минуты.') +
+    (message ? text(esc(message)) : '') +
+      text('Отправьте боту /login. Одноразовый код действует три минуты.') +
       form('login', field('Код', 'code', 'password'), 'Войти') +
       '<p><a href="__BOT__">Открыть бота ↗</a></p>',
     'login',
@@ -687,7 +707,24 @@ function profile() {
             { ps: !S.me.marketing },
           ) +
           button('Выйти', 'logout') +
-          '</div>',
+          '</div>' +
+          (S.me.role === 'guest' && !demo
+            ? details(
+                'Телефон и членство',
+                text(
+                  'Отзыв согласия удалит номер, завершит все сеансы, отключит подписки и отменит все брони без посадки. Текущий счёт останется к оплате на месте.',
+                ) +
+                  text(
+                    'При повторной регистрации будет действовать базовая категория. Top и VIP назначаются заново.',
+                  ) +
+                  button(
+                    'Отозвать согласие и остановить членство',
+                    'withdraw',
+                    {},
+                    'muted warn',
+                  ),
+              )
+            : ''),
       ) +
       spending() +
       grid(
@@ -2086,6 +2123,13 @@ async function run(b) {
       return
     } else if (b.op === 'csv') return csv()
     else {
+      if (
+        b.op === 'withdraw' &&
+        !confirm(
+          'Остановить членство и удалить телефон? Все брони без посадки будут отменены, категория сброшена до базовой. Открытый счёт останется к оплате.',
+        )
+      )
+        return
       if (b.op === 'reject') {
         b.text = prompt('Причина отмены')
         if (!b.text) return
@@ -2134,15 +2178,11 @@ async function run(b) {
       }
       if (['pause', 'hire', 'resume'].includes(b.op))
         $('#roster-dialog')?.close()
-      if (b.op === 'logout') {
-        connected = false
-        player.pause()
-        S = null
-        $('nav').innerHTML = ''
-        $('#account').innerHTML = ''
-        $('#deck').hidden = true
-        return login()
-      }
+      if (b.op === 'logout') return clearSession()
+      if (b.op === 'withdraw')
+        return clearSession(
+          'Членство остановлено. Для повторной регистрации отправьте /start в боте.',
+        )
       reschedule = 0
       if (b.op === 'publishDemo')
         notify('Анонс виден в календаре. В Telegram ничего не отправлено')
@@ -2296,15 +2336,25 @@ window.addEventListener('hashchange', () => {
     window.scrollTo(0, 0)
   }
 })
-setInterval(() => {
-  if (
-    S &&
-    !busy &&
-    (!document.hidden || connected) &&
-    ['floor', 'music', 'songs', 'menu'].includes(tab)
-  )
-    load(true).catch((e) => {
-      if (e.code === 401) location.reload()
-    })
-}, 5000)
+async function refreshSession() {
+  if (!S || busy || (document.hidden && !connected)) return
+  try {
+    if (['floor', 'music', 'songs', 'menu'].includes(tab)) {
+      await load(true)
+    } else {
+      const current = S.me.id
+      const id = await request('/api/session')
+      if (S?.me.id === current && id !== current)
+        clearSession('Аккаунт изменился. Войдите заново.')
+    }
+  } catch (e) {
+    // Unauthorized responses are handled by request(). A network failure
+    // should not discard the form the guest is editing.
+  }
+}
+setInterval(refreshSession, 5000)
+document.addEventListener('visibilitychange', refreshSession)
+window.addEventListener('pageshow', (e) => {
+  if (e.persisted) refreshSession()
+})
 init()

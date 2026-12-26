@@ -80,6 +80,7 @@ func TestPublishedDocumentsWithRegistrationClosed(t *testing.T) {
 	}
 	m.Contact = nil
 	c.PhoneRegistration = true
+	send(420, "Мне есть 18 лет")
 	if !strings.Contains(send(43, old), "request_contact") {
 		t.Fatal("explicit enable failed")
 	}

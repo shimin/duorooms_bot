@@ -373,6 +373,10 @@ input[type='checkbox'] {
   display: inline;
   vertical-align: middle;
 }
+details button.warn {
+  white-space: normal;
+  max-width: 100%;
+}
 summary {
   cursor: pointer;
   font-size: 18px;
