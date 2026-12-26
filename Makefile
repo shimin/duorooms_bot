@@ -4,7 +4,7 @@ test:
 	node --check cmd/bot/web/club.js
 	node --check cmd/bot/dj/mixer.js
 	node --check cmd/bot/web/deck.js
-	node --test tests/mixer.test.cjs
+	node --test tests/*.test.cjs
 	go vet ./...
 	go test -race -count=1 -timeout 60s ./...
 

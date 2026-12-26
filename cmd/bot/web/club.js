@@ -3,8 +3,9 @@ const device = crypto.randomUUID()
 const $ = (s) => document.querySelector(s),
   view = $('#view'),
   path = location.pathname
-const tableHint = Number(new URLSearchParams(location.search).get('table')) || 0
-let scanOrder = Number(new URLSearchParams(location.search).get('order')) || 0
+const params = new URLSearchParams(location.search)
+const tableHint = Number(params.get('table')) || 0
+let scanOrder = Number(params.get('order')) || 0
 const demo = location.origin === 'http://127.0.0.1:12550'
 const tg = window.Telegram?.WebApp
 const roles = {
@@ -181,7 +182,19 @@ function login(message = '') {
     'login',
   )
 }
+function normalizeRoute() {
+  // Telegram puts launch parameters after #. Only a plain tab name belongs
+  // to our router. Resolve the button once, then let normal hash navigation win.
+  const url = new URL(location.href)
+  const section =
+    url.searchParams.get('view') || url.hash.slice(1).split(/[?&]/, 1)[0]
+  url.searchParams.delete('view')
+  url.hash = /^[a-z]+$/.test(section) ? section : ''
+  if (url.href !== location.href) history.replaceState(history.state, '', url.href)
+}
 async function init() {
+  const initData = tg?.initData
+  normalizeRoute()
   if (demo) {
     $('#demo').innerHTML =
       'Демо · ' +
@@ -190,25 +203,15 @@ async function init() {
         .join('')
   } else {
     tg?.ready()
-    if (tg?.initData) {
+    if (initData) {
       try {
-        await request('/api/login', { initData: tg.initData })
+        await request('/api/login', { initData })
       } catch (e) {
         login()
         notify(e.message)
         return
       }
     }
-  }
-  if (!location.hash && new URLSearchParams(location.search).has('view')) {
-    history.replaceState(
-      null,
-      '',
-      path +
-        (tableHint ? '?table=' + tableHint : '') +
-        '#' +
-        encodeURIComponent(new URLSearchParams(location.search).get('view')),
-    )
   }
   try {
     await load()
@@ -2479,6 +2482,7 @@ view.addEventListener('submit', (e) => {
   run(b)
 })
 window.addEventListener('hashchange', () => {
+  normalizeRoute()
   if (S) {
     if (location.hash === '#shifts') load().catch((e) => notify(e.message))
     else render()
