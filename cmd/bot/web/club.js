@@ -95,7 +95,10 @@ async function request(url, body, headers = {}) {
     ...(body !== undefined
       ? {
           method: 'POST',
-          body: body instanceof File ? body : JSON.stringify(body),
+          body:
+            body instanceof File || body instanceof FormData
+              ? body
+              : JSON.stringify(body),
         }
       : {}),
   })
@@ -517,101 +520,203 @@ function floor() {
   )
 }
 let week = 0
-function shifts() {
-  const first = Date.parse(S.today) + week * 604800000
-  const days = S.shifts.filter(
-    (s) => Date.parse(s.day) >= first && Date.parse(s.day) < first + 604800000,
-  )
-  return stack(
-    row(
-      button('←', 'week', { id: -1 }),
-      button('Следующие 7 дней →', 'week', { id: 1 }),
-    ) +
-      grid(
-        days
-          .map((x) => {
-            const mine = x.worker === S.me.id,
-              future = Date.parse(x.starts) > Date.now()
-            let edit = ''
-            if (future && S.manage)
-              edit += form(
-                'schedule',
-                person(workers(), 'uid', x.worker),
-                'Назначить',
-                { id: x.id },
-              )
-            if (future && mine) {
-              edit += details(
-                'Анонс смены',
-                text(
-                  'Пришлите боту фото с подписью ' +
-                    x.id +
-                    '. ' +
-                    (x.photo ? 'Фото загружено.' : 'Ждём фото.'),
-                ) +
-                  form(
-                    'intro',
-                    field('Текст с эмодзи', 'text', 'text', x.intro) +
-                      field(
-                        'Telegram или Instagram',
-                        'link',
-                        'url',
-                        x.link,
-                        '',
-                      ) +
-                      text(
-                        esc(S.me.name) + '<br>Бронь: 37-62-18<br>Строго 18+',
-                      ) +
-                      check(
-                        'Разрешаю публикацию фото и текста за час до начала смены',
-                      ),
-                    'Сохранить',
-                    { id: x.id },
-                  ),
-              )
-              edit += form(
-                'swap',
-                person(workers().filter((p) => p.id !== S.me.id)) +
-                  opts('Взамен', 'other', [
-                    [0, 'Без обмена'],
-                    ...S.shifts
-                      .filter(
-                        (s) =>
-                          s.worker &&
-                          s.worker !== S.me.id &&
-                          Date.parse(s.starts) > Date.now(),
-                      )
-                      .map((s) => [s.id, s.name + ' · ' + date(s.starts)]),
-                  ]),
-                'Предложить обмен',
-                { id: x.id },
-              )
-            }
-            if (future && x.swap_to === S.me.id)
-              edit += button(
-                x.swap_shift ? 'Обменять на №' + x.swap_shift : 'Принять смену',
-                'take',
-                { id: x.id },
-              )
-            if (!future && !x.closed && (mine || S.manage))
-              edit += button('Закрыть смену', 'close', { id: x.id })
-            return card(
-              date(x.starts, false) +
-                ' · ' +
-                time(x.starts) +
-                '–' +
-                time(x.ends),
-              text('№' + x.id + ' · ' + esc(x.name || 'Нет назначения')) +
-                text(
-                  x.closed ? 'Закрыта' : x.approved ? 'Анонс подтверждён' : '',
-                ) +
-                (edit ? details('Управление', edit) : ''),
-            )
-          })
-          .join(''),
-      ),
+const shiftTime = (x) => time(x.starts) + '–' + time(x.ends)
+const shiftTitle = (x) => date(x.starts, false) + ' · ' + shiftTime(x)
+const upcoming = (x) => !x.closed && Date.parse(x.starts) > Date.now()
+
+function swapChoices(uid, other) {
+  const shifts = S.shifts.filter((x) => x.worker === uid && upcoming(x))
+  const options = shifts.length
+    ? opts(
+        'Взамен',
+        'other',
+        [
+          ...shifts.map((x) => [x.id, shiftTitle(x)]),
+          [0, 'Передать без обмена'],
+        ],
+        other,
+      )
+    : text(
+        'У этого сотрудника нет предстоящих смен. Можно предложить только замену.',
+      )
+  return (
+    options +
+    '<button>' +
+    (shifts.length && other !== 0 ? 'Предложить обмен' : 'Предложить замену') +
+    '</button>'
   )
 }
+
+function swapForm(x) {
+  const available = new Set(S.shifts.filter(upcoming).map((s) => s.worker))
+  const colleagues = workers()
+    .filter((p) => p.id !== S.me.id)
+    .sort((a, b) => Number(available.has(b.id)) - Number(available.has(a.id)))
+  if (!colleagues.length)
+    return text('В команде пока нет других сотрудников для обмена.')
+  const pending = colleagues.find((p) => p.id === x.swap_to)
+  const uid = (pending || colleagues[0]).id
+  const other = pending ? x.swap_shift || 0 : undefined
+  return (
+    '<form class="swap" data-form="' +
+    esc(JSON.stringify({ op: 'swap', id: x.id })) +
+    '">' +
+    (pending ? text('Ждём ответа · ' + esc(pending.name)) : '') +
+    opts(
+      'Кому предложить',
+      'uid',
+      colleagues.map((p) => [p.id, p.name]),
+      uid,
+    ) +
+    '<div class="return-options">' +
+    swapChoices(uid, other) +
+    '</div></form>'
+  )
+}
+
+function announcement(x) {
+  const photo = x.preview ? '/api/shift-photo/' + x.id : ''
+  const photoLabel = x.photo ? 'Заменить фото' : '＋ Добавить фото'
+  return (
+    '<h4>Анонс смены</h4>' +
+    (x.inherited
+      ? text(
+          'Подставлен ваш последний одобренный анонс. Можно оставить его или заменить.',
+        )
+      : '') +
+    form(
+      'intro',
+      `<label class="photo-picker">
+        <img loading="lazy" alt="Предпросмотр анонса" data-saved="${photo}" ${photo ? 'src="' + photo + '"' : 'hidden'}>
+        <span><strong data-label="${photoLabel}">${photoLabel}</strong>
+          <span>${x.photo && !photo ? 'Есть фото из Telegram · ' : ''}JPEG или PNG до 8 МБ</span></span>
+        <input type="file" name="picture" accept="image/jpeg,image/png">
+      </label>
+      <label>Текст анонса<textarea name="text" rows="3" placeholder="Напишите пару слов о смене…">${esc(x.intro)}</textarea></label>` +
+        field(
+          'Telegram или Instagram · необязательно',
+          'link',
+          'url',
+          x.link,
+          'placeholder="https://…"',
+        ) +
+        `<div class="post-footer">${esc(S.me.name)}<br>Бронь: 37-62-18<br>Строго 18+</div>
+      <label><input type="checkbox" name="ps" ${x.approved ? 'checked' : ''}> Публиковать за час до начала этой смены и повторять для моих следующих смен без своего анонса</label>`,
+      x.approved ? 'Сохранить анонс' : 'Сохранить черновик',
+      { id: x.id },
+    )
+  )
+}
+
+function shiftCard(x) {
+  const mine = x.worker === S.me.id,
+    future = upcoming(x)
+  let edit = ''
+  if (future && x.swap_to === S.me.id) {
+    const other = S.shifts.find(
+      (s) => s.id === x.swap_shift && s.worker === S.me.id && upcoming(s),
+    )
+    edit +=
+      x.swap_shift && !other
+        ? text('Предложенная смена уже недоступна')
+        : button(
+            other ? 'Обменять на ' + shiftTitle(other) : 'Принять смену',
+            'take',
+            { id: x.id },
+            'accept-shift',
+          )
+  }
+  if (future && S.manage)
+    edit += form(
+      'schedule',
+      opts(
+        'Сотрудник',
+        'uid',
+        workers().map((p) => [p.id, p.name]),
+        x.worker,
+      ),
+      'Назначить',
+      { id: x.id },
+    )
+  if (future && mine)
+    edit += '<h4>Обмен сменами</h4>' + swapForm(x) + announcement(x)
+  if (!future && !x.closed && (mine || S.manage))
+    edit += button('Закрыть смену', 'close', { id: x.id })
+  const status = x.closed
+    ? 'Закрыта'
+    : x.approved
+      ? x.inherited
+        ? 'Повтор анонса'
+        : 'Анонс одобрен'
+      : ''
+  return card(
+    esc(x.name || 'Нет назначения'),
+    row(
+      text((x.slot === 1 ? 'День' : 'Вечер') + ' · ' + shiftTime(x)),
+      status ? tag(status) : '',
+    ) + edit,
+    'shift',
+  )
+}
+
+function shifts() {
+  const first = Date.parse(S.today) + week * 604800000
+  const days = new Map()
+  for (const x of S.shifts) {
+    if (Date.parse(x.day) < first || Date.parse(x.day) >= first + 604800000)
+      continue
+    if (!days.has(x.day)) days.set(x.day, [])
+    days.get(x.day).push(x)
+  }
+  return stack(
+    row(
+      week ? button('← Назад', 'week', { id: -1 }) : '',
+      week < 5 ? button('Следующие 7 дней →', 'week', { id: 1 }) : '',
+    ) +
+      [...days]
+        .map(([day, shifts]) => {
+          const d = new Date(day)
+          const late = [0, 5, 6].includes(d.getUTCDay())
+          const weekday = d.toLocaleDateString('ru-RU', {
+            weekday: 'short',
+            timeZone: 'Europe/Moscow',
+          })
+          return (
+            `<section class="shift-day"><h2><span class="${late ? 'late' : ''}">${weekday}</span>${date(day, false)}</h2>` +
+            grid(shifts.map(shiftCard).join('')) +
+            '</section>'
+          )
+        })
+        .join(''),
+  )
+}
+
+function previewPhoto(input) {
+  const img = input.parentElement.querySelector('img')
+  const label = input.parentElement.querySelector('strong')
+  label.textContent = label.dataset.label
+  const file = input.files[0]
+  if (
+    file &&
+    file.size &&
+    file.size <= 8 * 1024 * 1024 &&
+    ['image/jpeg', 'image/png'].includes(file.type)
+  ) {
+    const src = URL.createObjectURL(file)
+    img.onload = img.onerror = () => URL.revokeObjectURL(src)
+    label.textContent = 'Заменить фото'
+    img.loading = 'eager'
+    img.src = src
+    img.hidden = false
+    return
+  }
+  if (file) notify('Выберите JPEG или PNG до 8 МБ')
+  input.value = ''
+  img.hidden = !img.dataset.saved
+  if (img.dataset.saved) img.src = img.dataset.saved
+  else img.removeAttribute('src')
+}
+
 function range() {
   return form(
     'range',
@@ -1061,7 +1166,7 @@ async function run(b) {
       if (b.value === 'month') day.setUTCDate(1)
       filter = '?from=' + day.toISOString().slice(0, 10) + '&to=' + S.today
     } else if (b.op === 'week') {
-      week = Math.max(0, Math.min(4, week + b.id))
+      week = Math.max(0, Math.min(5, week + b.id))
       return render()
     } else if (b.op === 'change') {
       reschedule = b.id
@@ -1092,7 +1197,14 @@ async function run(b) {
         if (b.id) b.op = 'rebook'
       }
       b.key = crypto.randomUUID()
-      await request('/api/action', b)
+      const picture = b.picture
+      delete b.picture
+      if (picture?.size) {
+        const payload = new FormData()
+        payload.append('action', JSON.stringify(b))
+        payload.append('picture', picture)
+        await request('/api/action', payload)
+      } else await request('/api/action', b)
       if (b.op === 'logout') {
         connected = false
         player.pause()
@@ -1103,7 +1215,15 @@ async function run(b) {
         return login()
       }
       reschedule = 0
-      notify('Готово')
+      notify(
+        b.op === 'intro'
+          ? b.ps
+            ? demo
+              ? 'Анонс сохранён. В демо рассылка отключена'
+              : 'Анонс сохранён'
+            : 'Черновик сохранён без публикации'
+          : 'Готово',
+      )
     }
     await load()
   } catch (e) {
@@ -1126,6 +1246,24 @@ document.addEventListener('click', async (e) => {
 })
 view.addEventListener('change', (e) => {
   if (tab === 'book' && e.target.name !== 'desk') available()
+  if (tab !== 'shifts') return
+  const input = e.target,
+    form = input.form
+  if (input.name === 'picture') previewPhoto(input)
+  if (input.name === 'ps')
+    form.querySelector('button').textContent = input.checked
+      ? 'Сохранить анонс'
+      : 'Сохранить черновик'
+  if (form?.classList.contains('swap')) {
+    if (input.name === 'uid')
+      form.querySelector('.return-options').innerHTML = swapChoices(
+        +input.value,
+      )
+    if (input.name === 'other')
+      form.querySelector('button').textContent = +input.value
+        ? 'Предложить обмен'
+        : 'Предложить замену'
+  }
 })
 view.addEventListener('submit', (e) => {
   e.preventDefault()

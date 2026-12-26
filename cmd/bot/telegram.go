@@ -149,7 +149,7 @@ func (a *App) ServeUpdate(up *tbot.Update) error {
 	}
 	if len(m.Photo) > 0 && role != "guest" {
 		shiftID, _ := strconv.ParseInt(strings.TrimSpace(m.Caption), 10, 64)
-		res, e := tx.Exec("update shifts set photo=$1,approved=false where id=$2 and worker=$3 and starts>now()", m.Photo[len(m.Photo)-1].FileID, shiftID, id)
+		res, e := tx.Exec("update shifts set photo=$1,custom_post=true,approved=false where id=$2 and worker=$3 and starts>now()", m.Photo[len(m.Photo)-1].FileID, shiftID, id)
 		if e != nil {
 			return e
 		}
@@ -240,6 +240,8 @@ func (a *App) schedule(now time.Time) error {
 	for _, q := range []string{
 		"delete from sessions where expires<now()",
 		"delete from oauth_requests where expires<now()",
+		`delete from shift_photos p where not exists(select from shifts s where s.photo=p.ref)
+          and not exists(select from jobs j where j.state in ('sending','pending') and j.body->>'photo'=p.ref)`,
 		"update jobs set state='review',body='{}' where state='sending' and claimed<now()-interval '5 minutes'",
 		"update bookings set status='missed' where status='booked' and ends<=now()",
 		`insert into jobs(key,recipient,body) select 'remind:'||b.id,uid,jsonb_build_object('text','Ждём вас в «Двух комнатах» в '||to_char(starts at time zone 'Europe/Moscow','HH24:MI')||'. Стол №'||desk) from bookings b where status='booked' and starts between now() and now()+interval '1 hour' and exists(select from member where id=b.uid and registered is not null) on conflict do nothing`,
@@ -302,16 +304,13 @@ func (a *App) dispatch() bool {
 	}
 	if msg["message_id"] != nil {
 		method = "editMessageMedia"
-		msg["media"] = object{"type": "photo", "media": msg["photo"], "caption": msg["caption"]}
-		delete(msg, "caption")
-		delete(msg, "photo")
 	} else if msg["photo"] != nil {
 		method = "sendPhoto"
 	}
 	var res struct {
 		ID int64 `json:"message_id"`
 	}
-	if e = a.tg.Do(method, msg, &res); e != nil {
+	if e = a.sendTelegram(method, msg, &res); e != nil {
 		var api *tbot.ErrClient
 		if errors.As(e, &api) && api.Code == 429 {
 			a.db.Exec("update jobs set state='pending',due=now()+make_interval(secs=>$2) where key=$1", key, max(1, api.RetryAfter))
@@ -326,7 +325,7 @@ func (a *App) dispatch() bool {
 
 func (a *App) posts(tx *sql.Tx) error {
 	_, e := tx.Exec(`update jobs j set state='cancelled' where state='pending' and key like 'post:%' and
- (not exists(select from shifts s where s.id=split_part(j.key,':',2)::bigint and s.approved and s.starts>now()) or
+ (not exists(select from shift_posts s where s.id=split_part(j.key,':',2)::bigint and s.approved and s.starts>now()) or
  (recipient<>0 and not exists(select from member where id=j.recipient and registered is not null and announcements))
  or (recipient=0 and not exists(select from settings where key='channel' and val='true')))`)
 	if e != nil {
@@ -334,7 +333,7 @@ func (a *App) posts(tx *sql.Tx) error {
 	}
 	var id int64
 	var name, intro, photo, link string
-	e = tx.QueryRow(`select s.id,m.name,intro,photo,link from shifts s join member m on m.id=s.worker where approved and photo<>'' and intro<>'' and starts>now() and starts<=now()+interval '1 hour'`).Scan(&id, &name, &intro, &photo, &link)
+	e = tx.QueryRow(`select s.id,m.name,intro,photo,link from shift_posts s join member m on m.id=s.worker where approved and photo<>'' and intro<>'' and starts>now() and starts<=now()+interval '1 hour'`).Scan(&id, &name, &intro, &photo, &link)
 	if e == sql.ErrNoRows {
 		return nil
 	}

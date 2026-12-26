@@ -66,7 +66,7 @@ func (a *App) team(tx *sql.Tx, u User, b Action, now time.Time) error {
 		}
 		return exec(tx, `update shifts set swap_to=$2,swap_shift=nullif($4::bigint,0) where id=$1 and worker=$3 and starts>now()
  and ($4=0 or exists(select from shifts where id=$4 and worker=$2 and starts>now()))
- and exists(select from member where id=$2 and role in ('admin','owner','staff'))`, b.ID, b.UID, u.ID, b.Other)
+ and exists(select from member where id=$2 and registered is not null and role in ('admin','owner','staff'))`, b.ID, b.UID, u.ID, b.Other)
 	case "take":
 		if !u.staff() {
 			return denied
@@ -86,10 +86,7 @@ func (a *App) team(tx *sql.Tx, u User, b Action, now time.Time) error {
 		}
 		return assign(tx, b.ID, id)
 	case "intro":
-		if !u.staff() || !validLink(b.Link) || len(b.Text) > 750 {
-			return denied
-		}
-		return exec(tx, "update shifts set intro=$2,link=$3,approved=$4 where id=$1 and worker=$5 and starts>now()", b.ID, b.Text, b.Link, b.PS, u.ID)
+		return savePost(tx, u, b)
 	case "close":
 		if !u.staff() {
 			return denied
@@ -156,10 +153,17 @@ func (a *App) team(tx *sql.Tx, u User, b Action, now time.Time) error {
 	return denied
 }
 func assign(tx *sql.Tx, id, worker int64) error {
+	var same bool
+	if err := tx.QueryRow("select coalesce(worker=$2,false) from shifts where id=$1 and starts>now()", id, worker).Scan(&same); err != nil {
+		return denied
+	}
+	if same {
+		return nil
+	}
 	if _, e := tx.Exec("update jobs set state='cancelled' where key like $1 and state='pending'", fmt.Sprintf("post:%d:%%", id)); e != nil {
 		return e
 	}
-	return exec(tx, `update shifts s set worker=m.id,swap_to=null,swap_shift=null,approved=false,photo='',intro='',link=''
+	return exec(tx, `update shifts s set worker=m.id,swap_to=null,swap_shift=null,custom_post=false,approved=false,photo='',intro='',link=''
  from member m where s.id=$1 and s.starts>now() and m.id=$2 and m.role in ('staff','admin','owner') and m.registered is not null`, id, worker)
 }
 func job(tx *sql.Tx, key string, to int64, body any, due time.Time) error {

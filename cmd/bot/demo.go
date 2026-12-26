@@ -52,6 +52,14 @@ func init() {
  (104,'Лена','staff','base',now()),(105,'Дима','admin','base',now()),(106,'Саша','owner','base',now()),(107,'Алиса','dj','base',now())
  on conflict do nothing;
  update shifts set worker=104 where worker is null and closed is null;
+ with first_seed as (insert into settings values('demo-trade-v1','1') on conflict do nothing returning key)
+ update shifts set worker=105 where exists(select from first_seed) and id in (
+ select s.id from shifts s where s.worker=104 and s.starts>now()+interval '12 hours'
+ and s.slot=1 and s.photo='' and s.intro='' and not s.approved and not s.custom_post
+ and s.swap_to is null and s.closed is null
+ and not exists(select from shifts other where other.swap_shift=s.id)
+ and not exists(select from audit a where a.action in ('schedule','swap','take','intro') and a.data->>'ID'=s.id::text)
+ order by starts limit 3);
  insert into visits(uid,desk) select id,case id when 101 then 1 when 102 then 4 else 11 end from member where id in (101,102,103)
  and not exists(select from visits where uid=member.id);`)
 	if e != nil {

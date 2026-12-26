@@ -11,6 +11,7 @@ import (
 )
 
 type Action struct {
+	picture                                          []byte
 	Op, Key, Text, Value, Date, End, Tea, Link, File string
 	ID, UID, Other                                   int64
 	Desk, Seats, Slot, Qty                           int
@@ -32,9 +33,24 @@ func exec(tx *sql.Tx, q string, args ...any) error {
 }
 func (a *App) action(w http.ResponseWriter, r *http.Request, u User) {
 	var b Action
-	d := json.NewDecoder(http.MaxBytesReader(w, r.Body, 12000))
-	d.DisallowUnknownFields()
-	if d.Decode(&b) != nil || len(b.Key) < 12 || len(b.Key) > 80 || len(b.Text) > 900 || len(b.Value) > 150 || len(b.Link) > 1024 || b.File != "" {
+	if strings.HasPrefix(r.Header.Get("Content-Type"), "multipart/form-data") {
+		if !u.staff() {
+			http.Error(w, denied.Error(), 403)
+			return
+		}
+		if err := readPhoto(r, w, &b); err != nil {
+			http.Error(w, err.Error(), 400)
+			return
+		}
+	} else {
+		d := json.NewDecoder(http.MaxBytesReader(w, r.Body, 12000))
+		d.DisallowUnknownFields()
+		if d.Decode(&b) != nil {
+			http.Error(w, "Проверьте поля", 400)
+			return
+		}
+	}
+	if len(b.Key) < 12 || len(b.Key) > 80 || len(b.Text) > 900 || len(b.Value) > 150 || len(b.Link) > 1024 || b.File != "" {
 		http.Error(w, "Проверьте поля", 400)
 		return
 	}

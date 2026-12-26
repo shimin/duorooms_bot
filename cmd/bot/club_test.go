@@ -95,7 +95,7 @@ func TestVenue(t *testing.T) {
 		t.Fatal("upgrade")
 	}
 	check(t, a.perform(1, Action{Op: "schedule", ID: 7, UID: 4, Key: "s"}))
-	check(t, a.perform(4, Action{Op: "intro", ID: 7, PS: true, Text: "Смена", Key: "post"}))
+	check(t, a.perform(4, Action{Op: "intro", ID: 7, Text: "Смена", Key: "post"}))
 	check(t, a.perform(4, Action{Op: "swap", ID: 7, UID: 1, Key: "swap"}))
 	check(t, a.perform(1, Action{Op: "take", ID: 7, Key: "take"}))
 }
@@ -185,6 +185,9 @@ func TestPostAndTrade(t *testing.T) {
 	_, e := a.db.Exec(`update shifts set worker=case id when 7 then 4 else 1 end where id in (7,8);
  update member set announcements=true where id=2`)
 	check(t, e)
+	if a.perform(4, Action{Op: "swap", ID: 7, UID: 1, Other: 7, Key: "wrong-owner"}) == nil {
+		t.Fatal("trade with another employee's shift")
+	}
 	check(t, a.perform(4, Action{Op: "swap", ID: 7, UID: 1, Other: 8, Key: "trade"}))
 	check(t, a.perform(1, Action{Op: "take", ID: 7, Key: "take"}))
 	var worker int

@@ -233,6 +233,7 @@ func (a *App) router() http.Handler {
 	m.HandleFunc("GET /api/state", a.auth(a.state))
 	m.HandleFunc("POST /api/action", a.auth(a.action))
 	m.HandleFunc("POST /api/lease", a.auth(a.lease))
+	m.HandleFunc("GET /api/shift-photo/{id}", a.auth(a.postPhoto))
 	m.HandleFunc("POST /api/upload", a.auth(a.upload))
 	m.HandleFunc("GET /api/audio/{id}", a.auth(a.audio))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

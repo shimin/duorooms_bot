@@ -133,3 +133,26 @@ CREATE TABLE IF NOT EXISTS dj_lease (
  session text NOT NULL REFERENCES sessions(digest) ON DELETE CASCADE,
  tab text NOT NULL, expires timestamptz NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS shift_photos (
+    ref text PRIMARY KEY, owner bigint NOT NULL REFERENCES member,
+    data bytea NOT NULL CHECK(octet_length(data) BETWEEN 1 AND 8388608)
+);
+ALTER TABLE shifts ADD COLUMN IF NOT EXISTS custom_post boolean NOT NULL DEFAULT false;
+CREATE INDEX IF NOT EXISTS approved_posts ON shifts(worker, starts DESC) WHERE approved AND photo<>'' AND intro<>'';
+-- Share a single resolution rule between preview and the scheduled sender.
+-- A draft (including a deliberately disabled announcement) prevents auto-posting.
+CREATE OR REPLACE VIEW shift_posts AS
+SELECT s.id,s.worker,s.starts,
+       case when untouched then coalesce(previous.photo,'') else s.photo end as photo,
+       case when untouched then coalesce(previous.intro,'') else s.intro end as intro,
+       case when untouched then coalesce(previous.link,'') else s.link end as link,
+       (s.approved or (untouched and previous.id is not null)) as approved,
+       (untouched and previous.id is not null) as inherited
+FROM shifts s
+CROSS JOIN LATERAL (select not s.custom_post and not s.approved and s.intro='' and s.photo='' and s.link='' as untouched) flags
+LEFT JOIN LATERAL (
+ select p.id,p.intro,p.photo,p.link from shifts p
+ where p.worker=s.worker and p.starts<s.starts and p.approved and p.photo<>'' and p.intro<>''
+ order by p.starts desc limit 1
+) previous ON true;
