@@ -261,6 +261,7 @@ CREATE OR REPLACE VIEW payroll AS
 
 ALTER TABLE bookings ADD COLUMN IF NOT EXISTS retry_at timestamptz;
 ALTER TABLE bookings ADD COLUMN IF NOT EXISTS attempts int NOT NULL DEFAULT 0;
+ALTER TABLE bookings ADD COLUMN IF NOT EXISTS comment text NOT NULL DEFAULT '' CHECK (char_length(comment)<=300);
 -- Cancel queued call tasks and reminders immediately on every transition,
 -- including rescheduling, cancellation, no-show and withdrawal.
 CREATE OR REPLACE FUNCTION cancel_booking_jobs() RETURNS trigger LANGUAGE plpgsql AS $$

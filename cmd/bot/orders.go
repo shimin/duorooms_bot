@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 type ShiftPick struct {
@@ -18,6 +19,7 @@ type ShiftPick struct {
 type Action struct {
 	Lines                                            []OrderItem `json:",omitempty"`
 	Shifts                                           []ShiftPick `json:",omitempty"`
+	Comment                                          *string     `json:"comment,omitempty"`
 	picture                                          []byte
 	Op, Key, Text, Value, Date, End, Tea, Link, File string
 	ID, UID, Other, Revision                         int64
@@ -101,7 +103,10 @@ func (a *App) perform(uid int64, b Action) error {
 	if e != nil {
 		return denied
 	}
-	payload, _ := json.Marshal(b)
+	// Store guest notes on the reservation only, outside the permanent audit log.
+	audit := b
+	audit.Comment = nil
+	payload, _ := json.Marshal(audit)
 	r, e := tx.Exec("insert into audit(uid,action,data,request_id) values($1,$2,$3,$4) on conflict do nothing", uid, b.Op, payload, fmt.Sprint(uid, "/", b.Key))
 	if e != nil {
 		return e
@@ -153,16 +158,28 @@ func (a *App) apply(tx *sql.Tx, u User, b Action, now time.Time, shift, worker i
 			return problem("Выберите время в ближайшие 30 дней с шагом в 15 минут")
 		}
 		end := start.Add(2 * time.Hour)
+		var comment string
 		if b.Op == "rebook" {
-			if e = exec(tx, "update bookings set status='cancelled' where id=$1 and uid=$2 and status='booked'", b.ID, u.ID); e != nil {
+			e = tx.QueryRow("update bookings set status='cancelled' where id=$1 and uid=$2 and status='booked' returning comment", b.ID, u.ID).Scan(&comment)
+			if e == sql.ErrNoRows {
+				return denied
+			}
+			if e != nil {
 				return e
 			}
 		}
+		// Older clients omit the field. An explicit empty string clears the note.
+		if b.Comment != nil {
+			comment = strings.TrimSpace(*b.Comment)
+			if utf8.RuneCountInString(comment) > 300 || strings.ContainsRune(comment, 0) {
+				return problem("Проверьте комментарий к брони. Максимум 300 символов")
+			}
+		}
 		var booking int64
-		e = tx.QueryRow(`insert into bookings(uid,desk,guests,starts,ends)
- select $1,d.id,$2,$3,$4 from desks d where id=$5 and active and seats>=$2 and ps=$6
+		e = tx.QueryRow(`insert into bookings(uid,desk,guests,starts,ends,comment)
+ select $1,d.id,$2,$3,$4,$7 from desks d where id=$5 and active and seats>=$2 and ps=$6
  and exists(select from shifts s join shifts t using(day) where s.slot=1 and t.slot=2 and $3>=s.starts and $4<=t.ends and t.closed is null)
- and not exists(select from bookings where (desk=d.id or uid=$1) and status in ('booked','seated') and starts<$4 and ends>$3) returning id`, u.ID, b.Seats, start, end, b.Desk, b.PS).Scan(&booking)
+ and not exists(select from bookings where (desk=d.id or uid=$1) and status in ('booked','seated') and starts<$4 and ends>$3) returning id`, u.ID, b.Seats, start, end, b.Desk, b.PS, comment).Scan(&booking)
 		if e == sql.ErrNoRows {
 			return problem("Нет подходящего свободного стола в это время. Проверьте вместимость, PS и часы работы")
 		}
@@ -174,7 +191,11 @@ func (a *App) apply(tx *sql.Tx, u User, b Action, now time.Time, shift, worker i
 				return err
 			}
 		}
-		return a.serviceTask(tx, worker, fmt.Sprintf("booking:%d", booking), fmt.Sprintf("🛋️ Новая бронь · стол №%d\n\n📅 %s\n👥 Гостей — %d\n\nПозвоните гостю и подтвердите бронь в зале.", b.Desk, start.Format("02.01 в 15:04"), b.Seats), nil)
+		msg := fmt.Sprintf("🛋️ Новая бронь · стол №%d\n\n📅 %s\n👥 Гостей — %d", b.Desk, start.Format("02.01 в 15:04"), b.Seats)
+		if comment != "" {
+			msg += "\n💬 Пожелание гостя — " + strings.Join(strings.Fields(comment), " ")
+		}
+		return a.serviceTask(tx, worker, fmt.Sprintf("booking:%d", booking), msg+"\n\nПозвоните гостю и подтвердите бронь в зале.", nil)
 	case "retryBooking", "missed":
 		if !u.manager() && !onDuty {
 			return denied

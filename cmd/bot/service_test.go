@@ -45,6 +45,64 @@ func TestReservationTask(t *testing.T) {
 	}
 }
 
+func TestBookingComment(t *testing.T) {
+	a := testApp(t)
+	_, err := a.db.Exec("update shifts set worker=4")
+	check(t, err)
+	start := time.Now().In(a.loc).AddDate(0, 0, 1).Format(time.DateOnly) + "T14:15"
+	const note = "Приготовьте кальян к 14:15 💨"
+	body := fmt.Sprintf(`{"op":"book","key":"booking-comment","desk":4,"seats":2,"date":%q,"comment":"  %s  "}`, start, note)
+	w := httptest.NewRecorder()
+	a.action(w, httptest.NewRequest("POST", "/api/action", strings.NewReader(body)), User{ID: 2})
+	if w.Code != 200 {
+		t.Fatal(w.Code, w.Body.String())
+	}
+	verify := func(id int64, want string) {
+		t.Helper()
+		var comment, msg string
+		check(t, a.db.QueryRow(`select b.comment,j.body->>'text' from bookings b
+			join jobs j on j.key='booking:'||b.id||':4' where b.id=$1 and b.status='booked'`, id).Scan(&comment, &msg))
+		if comment != want || strings.Contains(msg, "Пожелание гостя") != (want != "") || !strings.Contains(msg, want) {
+			t.Fatalf("unexpected comment %q or staff message %q", comment, msg)
+		}
+	}
+	verify(1, note)
+	for _, u := range []User{{ID: 2, Role: "guest"}, {ID: 3, Role: "guest"}, {ID: 4, Role: "staff"}} {
+		w := httptest.NewRecorder()
+		a.state(w, httptest.NewRequest("GET", "/api/state", nil), u)
+		if w.Code != 200 || strings.Contains(w.Body.String(), note) != (u.ID != 3) {
+			t.Fatalf("wrong comment visibility for member %d", u.ID)
+		}
+	}
+	var clean bool
+	check(t, a.db.QueryRow("select not exists(select from orders) and not exists(select from audit where data->>'comment' is not null)").Scan(&clean))
+	if !clean {
+		t.Fatal("comment unexpectedly created an order or appeared in the audit log")
+	}
+	move := Action{Op: "rebook", Key: secret(), ID: 1, Desk: 5, Seats: 2, Date: start}
+	check(t, a.perform(2, move))
+	verify(2, note) // Legacy requests without a comment preserve the original.
+	changed := strings.Repeat("я", 300)
+	move.ID, move.Key, move.Comment = 2, secret(), &changed
+	check(t, a.perform(2, move))
+	verify(3, changed)
+	tooLong := changed + "я"
+	move.ID, move.Key, move.Comment = 3, secret(), &tooLong
+	if a.perform(2, move) == nil {
+		t.Fatal("accepted oversized comment")
+	}
+	verify(3, changed)
+	empty := "  "
+	move.Key, move.Comment = secret(), &empty
+	check(t, a.perform(2, move))
+	verify(4, "")
+	check(t, a.perform(2, Action{Op: "withdraw", Key: secret()}))
+	check(t, a.db.QueryRow("select not exists(select from bookings where uid=2 and comment<>'')").Scan(&clean))
+	if !clean {
+		t.Fatal("retained comments after membership withdrawal")
+	}
+}
+
 func TestSharedOrder(t *testing.T) {
 	a := testApp(t)
 	_, err := a.db.Exec(`delete from shifts;insert into shifts(id,day,slot,starts,ends,worker) values(900,current_date,2,now()-interval '1 hour',now()+interval '1 hour',4);

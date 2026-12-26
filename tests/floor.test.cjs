@@ -71,6 +71,7 @@ test('floor shows all tables, the call queue and seating, with no guest or payme
     desk: 1,
     name: 'Заказчик',
     phone: 'secret-phone',
+    comment: 'К 14:15 <b>пожалуйста</b>',
     starts: new Date(Date.now() - 60000),
     ends: new Date(Date.now() + 3600000),
   })
@@ -81,11 +82,12 @@ test('floor shows all tables, the call queue and seating, with no guest or payme
   assert.match(view.innerHTML, /Звонки · 1/)
   assert.match(view.innerHTML, /Посадка · 1/)
   assert.match(view.innerHTML, /desk-seating" href="#floor-5"/)
-  assert.doesNotMatch(view.innerHTML, /<form|secret-phone|Заказчик|Посетитель/)
-  assert.match(
-    (await open(state, '/staff#floor-bookings')).view.innerHTML,
-    /secret-phone/,
-  )
+  assert.doesNotMatch(view.innerHTML, /<form|secret-phone|Заказчик|Посетитель|пожалуйста/)
+  for (const route of ['/staff#floor-bookings', '/staff#floor-1']) {
+    const html = (await open(state, route)).view.innerHTML
+    assert.match(html, /secret-phone/)
+    assert.match(html, /К 14:15 &lt;b&gt;пожалуйста&lt;\/b&gt;/)
+  }
   assert.match(
     (await open(state, '/staff#floor-seating')).view.innerHTML,
     /Посетитель/,

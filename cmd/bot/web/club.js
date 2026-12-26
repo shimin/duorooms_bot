@@ -399,6 +399,10 @@ const deskSelect = (selected = 0) =>
     ]),
     selected,
   )
+const bookingComment = (x) =>
+  x.comment
+    ? '<p class="booking-comment"><b>Комментарий</b> · ' + esc(x.comment) + '</p>'
+    : ''
 function book() {
   const mine = S.bookings.filter((b) => b.uid === S.me.id),
     b = mine.find((x) => x.id === reschedule)
@@ -434,7 +438,13 @@ function book() {
             ) +
             '</div>' +
             check('С PlayStation') +
-            '<div id="options"></div>',
+            '<div id="options"></div>' +
+            '<div class="booking-note">' +
+            '<label for="booking-comment">Комментарий <span>· необязательно</span></label>' +
+            '<p id="comment-example">Например, «Приготовьте кальян к 14:15»</p>' +
+            '<textarea id="booking-comment" name="comment" rows="2" maxlength="300" aria-describedby="comment-example">' +
+            esc(b?.comment) +
+            '</textarea></div>',
           b ? 'Подтвердить перенос' : 'Запросить бронь',
           { id: b?.id || 0 },
         ) +
@@ -450,6 +460,7 @@ function book() {
           (x) =>
             row('<b>Стол № ' + x.desk + '</b>', tag(x.guests + ' чел.')) +
             text(date(x.starts) + ' — ' + time(x.ends)) +
+            bookingComment(x) +
             text(
               x.confirmed
                 ? 'Бронь подтверждена'
@@ -1049,6 +1060,7 @@ function bookingRow(x) {
   return (
     row(esc(x.name) + ' · ' + date(x.starts), tag('№' + x.desk)) +
     text(x.guests + ' гостей') +
+    bookingComment(x) +
     (x.confirmed
       ? '<div class="controls">' +
         button('Посадить', 'seat', { id: x.id }) +
@@ -2599,7 +2611,8 @@ view.addEventListener('change', (e) => {
   }
   if (e.target.closest('#prices') && e.target.tagName === 'SELECT')
     setPrices(e.target.name === 'uid')
-  if (tab === 'book' && e.target.name !== 'desk') available()
+  if (tab === 'book' && ['day', 'clock', 'seats', 'ps'].includes(e.target.name))
+    available()
   if (e.target.name === 'picked') {
     const selected = selectedWork(e.target.form)
     const taken = selected.filter((s) => s.worker)

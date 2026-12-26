@@ -24,6 +24,7 @@ func withdrawMembership(tx *sql.Tx, id int64) (string, error) {
     or (j.key like 'seat:%' and exists(select from seating where uid=$1 and id::text=split_part(j.key,':',2)))
     or (j.key like 'booking:%' and exists(select from bookings where uid=$1 and status='booked' and id::text=split_part(j.key,':',2))))`,
 		"delete from seating where uid=$1",
+		"update bookings set comment='' where uid=$1 and comment<>''",
 	} {
 		if _, err := tx.Exec(q, id); err != nil {
 			return "", err

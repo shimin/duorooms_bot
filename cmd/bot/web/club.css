@@ -989,6 +989,27 @@ input:focus-visible {
 .rescheduling h3 {
   color: #ffd49f;
 }
+.booking-note label,
+.booking-comment {
+  color: var(--ink);
+}
+.booking-note span,
+.booking-note p {
+  color: var(--muted);
+  font-size: 13px;
+}
+.booking-note p {
+  margin: 3px 0 7px;
+}
+.booking-note textarea {
+  resize: vertical;
+  line-height: 1.35;
+  font-size: 16px;
+}
+.booking-comment {
+  font-size: 15px;
+  white-space: pre-wrap;
+}
 .grid:has(.product) {
   align-items: stretch;
 }
